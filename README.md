@@ -4,6 +4,8 @@ An always-on, corner-pinned heads-up display for multiplexing parallel work — 
 Claude Code instances, writing, research. Not a task manager and not a kanban board: it
 answers two questions at a glance — *which thread needs me?* and *take me there.*
 
+![task-stack panel pinned over an editor, showing three active tasks with workspace bindings](docs/screenshot.png)
+
 - **One narrow glass panel**, not a board: a collapsible **Active** list with a tucked-away
   **Done** section. Drag to reorder; **defer** (↓) drops a thread to the bottom so whatever
   needs you next rises to the top.
