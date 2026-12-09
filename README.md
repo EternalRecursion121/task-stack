@@ -9,29 +9,34 @@ answers two questions at a glance — *which thread needs me?* and *take me ther
 - **One narrow glass panel**, not a board: a collapsible **Active** list with a tucked-away
   **Done** section. Drag to reorder; **defer** (↓) drops a thread to the bottom so whatever
   needs you next rises to the top.
-- **Click a task → jump to its [AeroSpace](https://github.com/nikitabobko/AeroSpace)
-  workspace.** Bind a single workspace *or* a whole multi-monitor **scene**; bindings are by
-  workspace name, so they survive restarts.
+- **Click a task → jump to its target.** Built-in jump providers cover
+  [AeroSpace](https://github.com/nikitabobko/AeroSpace) (single workspaces *or* whole
+  multi-monitor **scenes**, bound by workspace name so they survive restarts) and `http(s)`
+  URLs, behind a `Provider` trait designed for additional window managers and integrations.
 - Lives in the **tray** (no dock icon), summoned by a **global hotkey**, pinned to a
   configurable corner of whichever monitor your cursor is on.
+- Ships with a **`task-stack` CLI** sharing the same SQLite database; changes made from the
+  terminal appear live in the HUD.
 
 ## Stack
 
 - **Tauri v2** (Rust) — tiny footprint for an always-on widget.
 - **React + Vite + Tailwind v4** frontend; native macOS `hudWindow` vibrancy for the glass.
-- **SQLite** (WAL) at `~/.task-stack/state.db` — shared with the future CLI/hooks.
-- Window focus is delegated to the `aerospace` CLI (no raw Accessibility code).
+- **SQLite** (WAL + `busy_timeout`) at `~/.task-stack/state.db` with versioned migrations —
+  shared cleanly between the HUD, CLI, and future hooks.
+- Window focus is delegated to jump providers (no raw Accessibility code in core).
 
 ## Requirements
 
-- **macOS.** The widget is a native `NSPanel`, and AeroSpace is macOS-only.
+- **macOS** for the floating `NSPanel` HUD and AeroSpace provider (the core library,
+  providers, and CLI build and pass tests on Linux as well).
 - [**Rust toolchain**](https://rustup.rs) (`rustup`) and **Xcode Command Line Tools**
   (`xcode-select --install`).
 - **Node 18+** and [**pnpm**](https://pnpm.io) (`npm i -g pnpm`).
 - [**AeroSpace**](https://github.com/nikitabobko/AeroSpace) for workspace jumps, with its
-  server enabled: `aerospace enable on` (the app also shows an **Enable** button when the
-  server is off). `aerospace` must be on your `PATH` or in a standard Homebrew location
-  (`/opt/homebrew/bin` or `/usr/local/bin`) — the app looks there directly, so jumps work
+  server enabled: `aerospace enable on` (the app also shows an **Enable server** button when
+  the server is off). `aerospace` must be on your `PATH` or in a standard Homebrew location
+  (`/opt/homebrew/bin` or `/usr/local/bin`) — the provider looks there directly, so jumps work
   even from a bundled `.app` that doesn't inherit your shell `PATH`.
 
 ## Run / build
@@ -40,31 +45,55 @@ answers two questions at a glance — *which thread needs me?* and *take me ther
 pnpm install
 pnpm tauri dev      # hot-reloading dev build
 pnpm tauri build    # packaged .app + .dmg under src-tauri/target/release/bundle/
+
+cargo test          # unit + integration tests for core, providers, and cli
 ```
+
+## CLI
+
+The `task-stack` CLI (`crates/cli`) reads and writes the same `~/.task-stack/state.db`
+(override with `--db <path>` or `TASK_STACK_DB`). The running HUD watches SQLite's
+`PRAGMA data_version` and refreshes automatically.
+
+```bash
+cargo run -p task-stack-cli -- ls
+cargo run -p task-stack-cli -- add "Review PR #core" --url https://github.com/...
+cargo run -p task-stack-cli -- add --capture scene
+cargo run -p task-stack-cli -- defer <id-prefix>
+cargo run -p task-stack-cli -- done <id-prefix>
+cargo run -p task-stack-cli -- jump <id-prefix>
+cargo run -p task-stack-cli -- providers
+```
+
+Pass `--json` to `ls`, `add`, `providers`, or `settings` for machine-readable output.
 
 ## Hotkeys
 
-| Action                          | Default | Notes                                                       |
-| ------------------------------- | ------- | ----------------------------------------------------------- |
-| Summon / hide the panel         | ⌘Space  | macOS uses this for Spotlight — see *Conflicts* below       |
-| Capture scene (all monitors)    | ⌘⇧Space | creates a task bound to every monitor's visible workspace   |
-| Capture focused workspace       | ⌘⌥Space | creates a task bound to the focused workspace only          |
-| Snap the panel between corners  | ⌘← ⌘→ ⌘↑ ⌘↓ | only while the panel is focused                         |
+Fresh installs ship with non-colliding defaults chosen to avoid macOS Spotlight (`⌘Space`),
+Finder search (`⌘⌥Space`), Input Sources (`⌃Space`), Emoji picker (`⌘⌃Space`), and default
+AeroSpace Option-only chords. Upgrading from an earlier database preserves your existing
+bindings automatically.
+
+| Action                          | Default (new installs) | Notes                                                       |
+| ------------------------------- | ---------------------- | ----------------------------------------------------------- |
+| Summon / hide the panel         | ⌘⇧Space                | `CmdOrCtrl+Shift+Space`                                     |
+| Capture scene (all monitors)    | ⌘⌥⇧Space               | `CmdOrCtrl+Alt+Shift+Space` — every monitor's visible space |
+| Capture focused workspace       | ⌥⇧Space                | `Alt+Shift+Space` — focused monitor's workspace only        |
+| Snap the panel between corners  | ⌘← ⌘→ ⌘↑ ⌘↓            | only while the panel is focused                             |
 
 All of these are configurable in **Settings** (clear a capture field to disable that hotkey).
-A capture hotkey summons the panel and drops a new, workspace-bound task straight into rename
-mode so you can name the thread without touching the mouse.
+If macOS or another app already claims a shortcut, Settings surfaces the registration error
+instead of silently accepting it. A capture hotkey summons the panel and drops a new,
+bound task straight into rename mode so you can name the thread without touching the mouse.
 
 **Conflicts to know about** — task-stack can't override shortcuts another app grabs first:
 
-- **⌘Space is Spotlight.** Free it (System Settings → Keyboard → Keyboard Shortcuts →
-  Spotlight → uncheck *Show Spotlight search*) or choose a different summon key in Settings.
-- **⌘⌥Space is "Show Finder search window"** by default on macOS. Rebind either that system
-  shortcut or the capture-workspace hotkey so they don't collide.
 - **⌘ + arrows** are commonly claimed by window managers / launchers (e.g. Raycast's window
   management). A system-level grab beats task-stack's handler, so if corner-snapping does
   nothing, clear that binding in the other app. Avoid Option-only chords — AeroSpace owns
   those.
+- If you prefer **⌘Space** for summon, free it first in System Settings → Keyboard → Keyboard
+  Shortcuts → Spotlight → uncheck *Show Spotlight search*, then rebind it in Settings.
 
 ## Usage
 
@@ -96,20 +125,26 @@ run = 'layout floating'
 ## Layout
 
 ```
-src/                  React UI — App.tsx (groups, dnd, resize, hotkey events),
-                      components/{TaskRow,Settings}
-src-tauri/src/
-  lib.rs              window shell, tray, hotkeys, autostart, IPC commands
-  db.rs               SQLite schema + task/settings CRUD
-  aerospace.rs        thin wrapper over the `aerospace` CLI (+ disabled-server detection)
+crates/
+  core/               task-stack-core — model, typed Targets, Settings, Provider trait,
+                      SQLite Store, and PRAGMA user_version migrations (Tauri-free)
+  providers/          task-stack-providers — AeroSpace and validated http(s) URL providers
+  cli/                task-stack-cli — `task-stack` terminal client over core + providers
+src/                  React UI — provider-agnostic HUD (App, TaskRow, Settings)
+src-tauri/src/        Thin Tauri shell:
+  lib.rs              plugin/app wiring
+  commands.rs         thin IPC over Store + ProviderRegistry
+  window.rs           monitor detection, corner pinning, corner stepping
+  hotkeys.rs          data-driven global shortcut registration
+  tray.rs             tray icon & menu
+  watcher.rs          PRAGMA data_version poller -> `tasks-changed` event
+  platform/           macos.rs (NSPanel + NSEvent key monitor) & fallback.rs
 ```
 
-## Roadmap (phase 2)
+## Roadmap (next)
 
-The status model and DB are designed so this can land without a rewrite:
-
-- a `task-stack` **CLI** writing the same SQLite DB, and
-- **Claude Code hooks** so VM instances auto-report status (permission prompt → surfaced for
-  you; Stop → done; long tool runs → in progress).
-
-See the design spec in `~/.claude/plans/` for the full rationale.
+- Additional jump providers behind the `Provider` trait (native macOS app/Spaces focus so
+  AeroSpace isn't required, yabai, tmux panes, editor windows).
+- **Claude Code hooks** calling the `task-stack` CLI with separate agent-status columns
+  (permission prompt → needs you; Stop → idle/done; long tool runs → running) without
+  overwriting user task state.
