@@ -4,6 +4,10 @@ mod fallback;
 mod macos;
 
 #[cfg(not(target_os = "macos"))]
-pub use fallback::{hide, install_corner_key_monitor, is_visible, os_version, setup_panel, show};
+pub use fallback::{
+    hide, install_corner_key_monitor, invalidate_shadow, is_visible, os_version, setup_panel, show,
+};
 #[cfg(target_os = "macos")]
-pub use macos::{hide, install_corner_key_monitor, is_visible, os_version, setup_panel, show};
+pub use macos::{
+    hide, install_corner_key_monitor, invalidate_shadow, is_visible, os_version, setup_panel, show,
+};

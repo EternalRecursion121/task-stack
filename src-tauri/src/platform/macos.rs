@@ -4,23 +4,26 @@ use tauri_nspanel::{ManagerExt, WebviewWindowExt};
 use task_stack_core::Direction;
 
 /// Configure the app as a tray-only accessory and convert the main window into
-/// a non-activating NSPanel so tiling WMs ignore it and summoning never steals
-/// focus from the app underneath.
+/// a non-activating NSPanel while it is still hidden (`visible: false` in
+/// tauri.conf.json) so WindowServer never creates a stale backdrop/shadow ghost
+/// frame at an initial pre-pin position.
 pub fn setup_panel(app: &mut App) {
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
     // NSWindowStyleMaskNonactivatingPanel — clicking the panel makes it key
     // (so you can type) without activating the app.
     const NONACTIVATING_PANEL: i32 = 1 << 7;
-    // NSMainMenuWindowLevel (== 24); float one level above it.
-    const MAIN_MENU_WINDOW_LEVEL: i32 = 24;
+    // NSFloatingWindowLevel (== 3): floats above all normal and fullscreen app
+    // windows while staying BELOW the macOS menu bar (level 24) and status clock
+    // (level 25), so the panel can never cover or block clicks on the menu bar.
+    const FLOATING_WINDOW_LEVEL: i32 = 3;
 
     if let Some(win) = app.get_webview_window("main") {
+        configure_transparent_backing(&win);
         if let Ok(panel) = win.to_panel() {
             panel.set_style_mask(NONACTIVATING_PANEL);
-            panel.set_level(MAIN_MENU_WINDOW_LEVEL + 1);
-            // Float above everything, follow across spaces, and stay put when
-            // another app goes fullscreen.
+            panel.set_level(FLOATING_WINDOW_LEVEL);
+            // Float above regular & fullscreen windows, follow across spaces.
             //
             // tauri-nspanel's set_collection_behaviour takes cocoa's deprecated
             // NSWindowCollectionBehavior type; scope the allow to this call.
@@ -32,6 +35,45 @@ pub fn setup_panel(app: &mut App) {
                         | NSWindowCollectionBehavior::NSWindowCollectionBehaviorStationary
                         | NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary,
                 );
+            }
+        }
+        configure_transparent_backing(&win);
+    }
+}
+
+/// Ensure the backing NSWindow is non-opaque with a clear background and no
+/// WindowServer shadow, preventing solid black backing/shadow artifacts after
+/// moving corners or toggling panel visibility.
+#[allow(deprecated)]
+fn configure_transparent_backing(win: &tauri::WebviewWindow) {
+    use cocoa::base::id;
+    use objc::runtime::NO;
+    use objc::{class, msg_send, sel, sel_impl};
+
+    if let Ok(ptr) = win.ns_window() {
+        unsafe {
+            let ns_win = ptr as id;
+            let clear: id = msg_send![class!(NSColor), clearColor];
+            let _: () = msg_send![ns_win, setOpaque: NO];
+            let _: () = msg_send![ns_win, setBackgroundColor: clear];
+            let _: () = msg_send![ns_win, setHasShadow: NO];
+            let _: () = msg_send![ns_win, invalidateShadow];
+        }
+    }
+}
+
+/// Ask WindowServer to drop any cached shadow/compositor rect for the panel
+/// after a move, resize, or hide.
+#[allow(deprecated)]
+pub fn invalidate_shadow(app: &AppHandle) {
+    use cocoa::base::id;
+    use objc::{msg_send, sel, sel_impl};
+
+    if let Some(win) = app.get_webview_window("main") {
+        if let Ok(ptr) = win.ns_window() {
+            unsafe {
+                let ns_win = ptr as id;
+                let _: () = msg_send![ns_win, invalidateShadow];
             }
         }
     }
@@ -75,6 +117,7 @@ pub fn show(app: &AppHandle) {
 pub fn hide(app: &AppHandle) {
     if let Ok(panel) = app.get_webview_panel("main") {
         panel.order_out(None);
+        invalidate_shadow(app);
         return;
     }
     if let Some(win) = app.get_webview_window("main") {

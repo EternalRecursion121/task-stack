@@ -18,9 +18,7 @@ pub fn run() {
     let initial_settings = store.get_settings().unwrap_or_default();
     let app_state = AppState::new(store, default_registry());
 
-    let mut builder = tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_positioner::init());
+    let mut builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
 
     #[cfg(target_os = "macos")]
     {
@@ -66,8 +64,11 @@ pub fn run() {
             platform::setup_panel(app);
             tray::setup_tray(app)?;
 
+            // Window starts hidden (`visible: false`); swizzle to NSPanel and
+            // pin to the saved corner BEFORE showing so WindowServer never
+            // paints a stale pre-pin frame at top-right.
             let handle = app.handle().clone();
-            window::pin_to_corner(&handle, true);
+            window::show_window(&handle);
             let _ = hotkeys::register_hotkeys(&handle, &initial_settings);
             platform::install_corner_key_monitor(&handle);
             watcher::spawn(handle);

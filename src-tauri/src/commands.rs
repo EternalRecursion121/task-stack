@@ -3,10 +3,10 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use task_stack_core::{
-    CaptureResult, CaptureScope, Direction, HotkeyAction, JumpOptions, ProviderInfo, Settings,
-    SettingsPatch, Target, TaskState, TaskView,
+    CaptureResult, CaptureScope, Direction, HotkeyAction, JumpOptions, LogicalSize, ProviderInfo,
+    Settings, SettingsPatch, Target, TaskState, TaskView,
 };
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 
 use crate::hotkeys;
 use crate::platform;
@@ -196,7 +196,7 @@ pub fn update_settings(
         store.update_settings(patch.clone()).map_err(map_err)?
     };
 
-    if patch.corner.is_some() {
+    if patch.corner.is_some() && platform::is_visible(&app) {
         window::pin_to_corner(&app, false);
     }
 
@@ -249,13 +249,19 @@ pub fn hide_window(app: AppHandle) {
     window::hide_panel(&app);
 }
 
-/// Resize the panel to hug its content, then re-pin to the configured corner.
+/// Record the requested logical size and, if the panel is currently visible,
+/// resize and re-pin strictly within the panel's current monitor work area.
 #[tauri::command]
-pub fn set_size(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("main") {
-        win.set_size(tauri::LogicalSize::new(width, height))
-            .map_err(map_err)?;
-        // Re-pin on the panel's own monitor — don't let a resize chase the cursor.
+pub fn set_size(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    if let Ok(mut sz) = state.logical_size.lock() {
+        *sz = LogicalSize { width, height };
+    }
+    if platform::is_visible(&app) {
         window::pin_to_corner(&app, false);
     }
     Ok(())

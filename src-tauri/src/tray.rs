@@ -27,7 +27,6 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
         })
         .on_tray_icon_event(|tray, event| {
             let app = tray.app_handle();
-            tauri_plugin_positioner::on_tray_event(app, &event);
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,

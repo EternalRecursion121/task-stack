@@ -25,9 +25,8 @@
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "shadow": false,
-        "visible": true,
+        "visible": false,
         "acceptFirstMouse": true,
-        "titleBarStyle": "Transparent",
         "windowEffects": {
           "effects": ["hudWindow"],
           "state": "active"

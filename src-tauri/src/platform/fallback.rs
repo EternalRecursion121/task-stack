@@ -25,4 +25,6 @@ pub fn hide(app: &AppHandle) {
     }
 }
 
+pub fn invalidate_shadow(_app: &AppHandle) {}
+
 pub fn install_corner_key_monitor(_app: &AppHandle) {}

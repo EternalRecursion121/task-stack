@@ -1,22 +1,41 @@
-use task_stack_core::{CaptureScope, Corner, Direction, SettingsPatch};
-use tauri::{AppHandle, Emitter, Manager, Monitor, PhysicalPosition, WebviewWindow};
+use task_stack_core::{
+    find_monitor_for_cursor, place_in_corner, CaptureScope, Corner, Direction, LogicalSize,
+    MonitorLayout, Rect, SettingsPatch,
+};
+use tauri::{AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 use crate::platform;
 use crate::state::AppState;
 use crate::watcher;
 
+fn to_monitor_layout(m: &Monitor) -> MonitorLayout {
+    let pos = m.position();
+    let size = m.size();
+    let wa = m.work_area();
+    MonitorLayout {
+        bounds: Rect {
+            x: pos.x,
+            y: pos.y,
+            width: size.width,
+            height: size.height,
+        },
+        work_area: Rect {
+            x: wa.position.x,
+            y: wa.position.y,
+            width: wa.size.width,
+            height: wa.size.height,
+        },
+        scale_factor: m.scale_factor(),
+    }
+}
+
 /// The monitor whose physical bounds contain the mouse cursor.
-///
-/// Found by manual containment against each monitor's rectangle in consistent
-/// physical coordinates. Handles monitors stacked vertically or at negative
-/// offsets where `monitor_from_point` can miss and strand the panel.
 fn monitor_under_cursor(app: &AppHandle, win: &WebviewWindow) -> Option<Monitor> {
     let pos = app.cursor_position().ok()?;
-    win.available_monitors().ok()?.into_iter().find(|m| {
-        let (p, s) = (m.position(), m.size());
-        let (x0, y0) = (p.x as f64, p.y as f64);
-        pos.x >= x0 && pos.x < x0 + s.width as f64 && pos.y >= y0 && pos.y < y0 + s.height as f64
-    })
+    let monitors = win.available_monitors().ok()?;
+    let layouts: Vec<MonitorLayout> = monitors.iter().map(to_monitor_layout).collect();
+    let idx = find_monitor_for_cursor(&layouts, pos.x, pos.y)?;
+    monitors.into_iter().nth(idx)
 }
 
 fn current_corner(app: &AppHandle) -> Corner {
@@ -30,7 +49,27 @@ fn current_corner(app: &AppHandle) -> Corner {
         .unwrap_or_default()
 }
 
-/// Pin the panel to the configured corner.
+fn current_logical_size(app: &AppHandle, win: &WebviewWindow) -> LogicalSize {
+    let state = app.state::<AppState>();
+    if let Ok(sz) = state.logical_size.lock() {
+        return *sz;
+    }
+    let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
+    win.outer_size()
+        .map(|s| LogicalSize {
+            width: f64::from(s.width) / scale,
+            height: f64::from(s.height) / scale,
+        })
+        .unwrap_or(LogicalSize {
+            width: 340.0,
+            height: 200.0,
+        })
+}
+
+/// Size and pin the panel strictly inside the target monitor's `work_area`
+/// (excluding the menu bar and Dock), using the target monitor's scale factor
+/// so moving between Retina (2x) and external (1x) displays never mispositions
+/// or clips the panel into the menu bar.
 ///
 /// When `use_cursor` is true (summon via hotkey/tray), snaps to the monitor
 /// under the cursor. When false (re-pin after content resize or corner change),
@@ -52,24 +91,14 @@ pub fn pin_to_corner(app: &AppHandle, use_cursor: bool) {
         return;
     };
 
-    // work_area excludes the menu bar and Dock, so corners sit flush but clear.
-    let area = mon.work_area();
-    let (ax, ay) = (area.position.x, area.position.y);
-    let (aw, ah) = (area.size.width as i32, area.size.height as i32);
-
-    let Ok(ws) = win.outer_size() else {
-        return;
-    };
-    let (ww, wh) = (ws.width as i32, ws.height as i32);
-
+    let layout = to_monitor_layout(&mon);
     let corner = current_corner(app);
-    let (x, y) = match corner {
-        Corner::TopLeft => (ax, ay),
-        Corner::BottomLeft => (ax, ay + ah - wh),
-        Corner::BottomRight => (ax + aw - ww, ay + ah - wh),
-        Corner::TopRight => (ax + aw - ww, ay),
-    };
-    let _ = win.set_position(PhysicalPosition::new(x, y));
+    let logical = current_logical_size(app, &win);
+    let placed = place_in_corner(layout.work_area, layout.scale_factor, logical, corner);
+
+    let _ = win.set_size(PhysicalSize::new(placed.width, placed.height));
+    let _ = win.set_position(PhysicalPosition::new(placed.x, placed.y));
+    platform::invalidate_shadow(app);
 }
 
 pub fn show_window(app: &AppHandle) {
@@ -108,7 +137,9 @@ pub fn cycle_corner(app: &AppHandle, dir: Direction) {
             });
         }
     }
-    pin_to_corner(app, false);
+    if platform::is_visible(app) {
+        pin_to_corner(app, false);
+    }
     let _ = app.emit("corner-changed", next);
 }
 
