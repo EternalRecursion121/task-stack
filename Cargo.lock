@@ -3570,6 +3570,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "task-stack-cli"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "task-stack-core",
+ "task-stack-providers",
+ "tempfile",
+]
+
+[[package]]
 name = "task-stack-core"
 version = "0.1.0"
 dependencies = [
