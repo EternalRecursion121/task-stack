@@ -32,7 +32,7 @@ answers two questions at a glance — *which thread needs me?* and *take me ther
   providers, and CLI build and pass tests on Linux as well).
 - [**Rust toolchain**](https://rustup.rs) (`rustup`) and **Xcode Command Line Tools**
   (`xcode-select --install`).
-- **Node 18+** and [**pnpm**](https://pnpm.io) (`npm i -g pnpm`).
+- **Node 20.19+ or 22.12+** (Vite 7 requirement) and [**pnpm 10**](https://pnpm.io) (`npm i -g pnpm@10`).
 - [**AeroSpace**](https://github.com/nikitabobko/AeroSpace) for workspace jumps, with its
   server enabled: `aerospace enable on` (the app also shows an **Enable server** button when
   the server is off). `aerospace` must be on your `PATH` or in a standard Homebrew location
@@ -44,7 +44,7 @@ answers two questions at a glance — *which thread needs me?* and *take me ther
 ```bash
 pnpm install
 pnpm tauri dev      # hot-reloading dev build
-pnpm tauri build    # packaged .app + .dmg under src-tauri/target/release/bundle/
+pnpm tauri build    # packaged .app + .dmg under target/release/bundle/
 
 cargo test          # unit + integration tests for core, providers, and cli
 ```
