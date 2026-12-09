@@ -2,9 +2,11 @@ pub mod aerospace;
 pub mod url;
 
 pub use aerospace::{
-    collapse_scene_by_monitor, AerospaceProvider, CmdOutput, CommandRunner, SystemAerospaceRunner,
+    collapse_scene_by_monitor, validate_window_id, validate_workspace_name, AerospaceProvider,
+    CmdOutput, CommandRunner, SystemAerospaceRunner, DEFAULT_TIMEOUT, MAX_SCENE_WORKSPACES,
+    MAX_WORKSPACE_NAME_LEN,
 };
-pub use url::{validate_http_url, SystemUrlOpener, UrlOpener, UrlProvider};
+pub use url::{validate_http_url, SystemUrlOpener, UrlOpener, UrlProvider, MAX_URL_LEN};
 
 use task_stack_core::ProviderRegistry;
 

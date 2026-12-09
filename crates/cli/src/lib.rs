@@ -4,7 +4,7 @@ use task_stack_core::{
     parse_quick_add, CaptureScope, JumpOptions, ProviderRegistry, Store, Target, TaskState,
     TaskView,
 };
-use task_stack_providers::validate_http_url;
+use task_stack_providers::{validate_http_url, validate_workspace_name, MAX_SCENE_WORKSPACES};
 
 pub const USAGE: &str = "\
 task-stack — CLI for task-stack
@@ -184,6 +184,7 @@ fn cmd_add<W: Write>(
                 let val = args
                     .get(i + 1)
                     .ok_or_else(|| "--workspace requires a workspace name".to_string())?;
+                validate_workspace_name(val).map_err(|e| e.to_string())?;
                 target = Some(Target::AerospaceWorkspace {
                     workspace: val.clone(),
                 });
@@ -200,6 +201,14 @@ fn cmd_add<W: Write>(
                     .collect();
                 if workspaces.is_empty() {
                     return Err("--scene requires at least one workspace".to_string());
+                }
+                if workspaces.len() > MAX_SCENE_WORKSPACES {
+                    return Err(format!(
+                        "--scene cannot exceed {MAX_SCENE_WORKSPACES} workspaces"
+                    ));
+                }
+                for ws in &workspaces {
+                    validate_workspace_name(ws).map_err(|e| e.to_string())?;
                 }
                 target = Some(Target::AerospaceScene { workspaces });
                 i += 2;

@@ -117,6 +117,12 @@ impl Store {
         project: Option<String>,
         target: Option<Target>,
     ) -> Result<Task, StoreError> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(StoreError::InvalidInput(
+                "task title cannot be empty".to_string(),
+            ));
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let now = now_millis();
         // New tasks sort to the top of their group (most-negative sort first).
@@ -152,6 +158,12 @@ impl Store {
         title: &str,
         project: Option<String>,
     ) -> Result<Task, StoreError> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(StoreError::InvalidInput(
+                "task title cannot be empty".to_string(),
+            ));
+        }
         let changed = self.conn.execute(
             "UPDATE tasks SET title = ?2, project = ?3, updated_at = ?4 WHERE id = ?1",
             rusqlite::params![id, title, project, now_millis()],

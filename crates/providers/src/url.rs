@@ -5,12 +5,26 @@ use task_stack_core::{
 };
 use url::Url;
 
-/// Strictly validate that a URL uses `http` or `https` and has a host.
+/// Maximum byte length allowed for a URL target.
+pub const MAX_URL_LEN: usize = 8192;
+
+/// Strictly validate that a URL uses `http` or `https`, has a host, and contains
+/// no control characters (newlines/tabs/NULs that WHATWG URL parsing would strip).
 ///
 /// Prevents passing local file paths, `file://` URLs, `.app`/`.command` bundles,
 /// or leading `-` option flags to the OS URL opener (`open` / `xdg-open`).
 pub fn validate_http_url(raw: &str) -> Result<Url, ProviderError> {
+    if raw.chars().any(|c| c.is_control()) {
+        return Err(ProviderError::InvalidTarget(
+            "URL cannot contain control characters or newlines".to_string(),
+        ));
+    }
     let trimmed = raw.trim();
+    if trimmed.len() > MAX_URL_LEN {
+        return Err(ProviderError::InvalidTarget(format!(
+            "URL exceeds {MAX_URL_LEN} bytes"
+        )));
+    }
     let lower = trimmed.to_ascii_lowercase();
     let rest = lower
         .strip_prefix("https://")

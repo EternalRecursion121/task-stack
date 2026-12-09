@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::process::Command;
+use std::io::{ErrorKind, Read};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use task_stack_core::{
     CaptureResult, CaptureScope, CaptureScopeInfo, JumpMode, JumpOptions, Provider, ProviderError,
@@ -8,6 +10,14 @@ use task_stack_core::{
 };
 
 const DISABLED_MARKER: &str = "server is disabled";
+/// Default timeout for any single `aerospace` CLI invocation.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Maximum workspaces permitted in a single scene (protects against DoS from hostile DB rows).
+pub const MAX_SCENE_WORKSPACES: usize = 32;
+/// Maximum byte length of a workspace name.
+pub const MAX_WORKSPACE_NAME_LEN: usize = 256;
+/// Maximum bytes read from a single subprocess stdout or stderr stream (1 MiB).
+const MAX_OUTPUT_BYTES: u64 = 1_048_576;
 
 static CAPTURE_SCOPES: [CaptureScopeInfo; 2] = [
     CaptureScopeInfo {
@@ -21,6 +31,44 @@ static CAPTURE_SCOPES: [CaptureScopeInfo; 2] = [
         hint: Cow::Borrowed("Focused monitor's workspace only"),
     },
 ];
+
+/// Validate an AeroSpace workspace name before passing it as a CLI argument.
+/// Rejects empty names, leading `-` (CLI flag injection), ASCII/Unicode control
+/// characters (including NUL and newlines), and overly long strings.
+pub fn validate_workspace_name(name: &str) -> Result<&str, ProviderError> {
+    if name.is_empty() || name.trim().is_empty() {
+        return Err(ProviderError::InvalidTarget(
+            "workspace name cannot be empty".to_string(),
+        ));
+    }
+    if name.len() > MAX_WORKSPACE_NAME_LEN {
+        return Err(ProviderError::InvalidTarget(format!(
+            "workspace name exceeds {MAX_WORKSPACE_NAME_LEN} bytes"
+        )));
+    }
+    if name.starts_with('-') {
+        return Err(ProviderError::InvalidTarget(format!(
+            "workspace name '{name}' cannot start with '-'"
+        )));
+    }
+    if name.chars().any(|c| c.is_control()) {
+        return Err(ProviderError::InvalidTarget(
+            "workspace name cannot contain control characters".to_string(),
+        ));
+    }
+    Ok(name)
+}
+
+/// Validate an AeroSpace window ID before passing it to `--window-id`.
+/// AeroSpace window IDs are positive integers; reject flags, control chars, and non-digits.
+pub fn validate_window_id(id: &str) -> Result<&str, ProviderError> {
+    if id.is_empty() || id.len() > 32 || !id.chars().all(|c| c.is_ascii_digit()) {
+        return Err(ProviderError::InvalidTarget(format!(
+            "invalid AeroSpace window id '{id}'"
+        )));
+    }
+    Ok(id)
+}
 
 /// Output returned by running an external `aerospace` CLI invocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,9 +84,25 @@ pub trait CommandRunner: Send + Sync {
     fn run(&self, args: &[&str]) -> Result<CmdOutput, std::io::Error>;
 }
 
-/// Production runner that shells out to the `aerospace` CLI.
-#[derive(Default)]
-pub struct SystemAerospaceRunner;
+/// Production runner that shells out to the `aerospace` CLI with a strict timeout
+/// and bounded stdout/stderr capture.
+pub struct SystemAerospaceRunner {
+    timeout: Duration,
+}
+
+impl Default for SystemAerospaceRunner {
+    fn default() -> Self {
+        Self {
+            timeout: DEFAULT_TIMEOUT,
+        }
+    }
+}
+
+impl SystemAerospaceRunner {
+    pub fn with_timeout(timeout: Duration) -> Self {
+        Self { timeout }
+    }
+}
 
 /// Resolve the `aerospace` executable.
 ///
@@ -54,13 +118,58 @@ fn aerospace_bin() -> &'static str {
         .unwrap_or("aerospace")
 }
 
+fn read_bounded<R: Read + Send + 'static>(mut reader: R) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = reader.by_ref().take(MAX_OUTPUT_BYTES).read_to_end(&mut buf);
+        // Drain any remaining bytes silently so the child never blocks on a full pipe.
+        let _ = std::io::copy(&mut reader, &mut std::io::sink());
+        buf
+    })
+}
+
 impl CommandRunner for SystemAerospaceRunner {
     fn run(&self, args: &[&str]) -> Result<CmdOutput, std::io::Error> {
-        let out = Command::new(aerospace_bin()).args(args).output()?;
+        let mut child = Command::new(aerospace_bin())
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+
+        let stdout_handle = child.stdout.take().map(read_bounded);
+        let stderr_handle = child.stderr.take().map(read_bounded);
+
+        let deadline = Instant::now() + self.timeout;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(std::io::Error::new(
+                    ErrorKind::TimedOut,
+                    format!(
+                        "aerospace command timed out after {}ms",
+                        self.timeout.as_millis()
+                    ),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+
+        let stdout_bytes = stdout_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        let stderr_bytes = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+
         Ok(CmdOutput {
-            success: out.status.success(),
-            stdout: String::from_utf8_lossy(&out.stdout).to_string(),
-            stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+            success: status.success(),
+            stdout: String::from_utf8_lossy(&stdout_bytes).to_string(),
+            stderr: String::from_utf8_lossy(&stderr_bytes).to_string(),
         })
     }
 }
@@ -73,7 +182,13 @@ pub struct AerospaceProvider<R: CommandRunner = SystemAerospaceRunner> {
 impl AerospaceProvider<SystemAerospaceRunner> {
     pub fn system() -> Self {
         Self {
-            runner: SystemAerospaceRunner,
+            runner: SystemAerospaceRunner::default(),
+        }
+    }
+
+    pub fn system_with_timeout(timeout: Duration) -> Self {
+        Self {
+            runner: SystemAerospaceRunner::with_timeout(timeout),
         }
     }
 }
@@ -103,9 +218,10 @@ impl<R: CommandRunner> AerospaceProvider<R> {
                     Err(ProviderError::Failed(msg))
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(ProviderError::Unavailable(
+            Err(e) if e.kind() == ErrorKind::NotFound => Err(ProviderError::Unavailable(
                 "AeroSpace is not installed.".to_string(),
             )),
+            Err(e) if e.kind() == ErrorKind::TimedOut => Err(ProviderError::Failed(e.to_string())),
             Err(e) => Err(ProviderError::Failed(format!(
                 "failed to run aerospace: {e}"
             ))),
@@ -124,11 +240,7 @@ impl<R: CommandRunner> AerospaceProvider<R> {
     pub fn focused_workspace(&self) -> Result<String, ProviderError> {
         let out = self.exec(&["list-workspaces", "--focused"])?;
         let ws = out.trim().to_string();
-        if ws.is_empty() {
-            return Err(ProviderError::Failed(
-                "no focused AeroSpace workspace".to_string(),
-            ));
-        }
+        validate_workspace_name(&ws)?;
         Ok(ws)
     }
 
@@ -140,12 +252,13 @@ impl<R: CommandRunner> AerospaceProvider<R> {
         let mut names: Vec<String> = out
             .lines()
             .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
+            .filter(|l| validate_workspace_name(l).is_ok())
             .collect();
 
         // Dedupe (one workspace per monitor) while preserving order.
         let mut seen = HashSet::new();
         names.retain(|n| seen.insert(n.clone()));
+        names.truncate(MAX_SCENE_WORKSPACES);
 
         // Replay in an order that ends on the previously-focused workspace.
         if let Ok(focused) = self.focused_workspace() {
@@ -167,7 +280,11 @@ impl<R: CommandRunner> AerospaceProvider<R> {
         let mut map = HashMap::new();
         for line in out.lines() {
             if let Some((ws, mon)) = line.trim().split_once('|') {
-                map.insert(ws.trim().to_string(), mon.trim().to_string());
+                let ws = ws.trim();
+                let mon = mon.trim();
+                if !ws.is_empty() && !mon.is_empty() {
+                    map.insert(ws.to_string(), mon.to_string());
+                }
             }
         }
         Ok(map)
@@ -175,15 +292,23 @@ impl<R: CommandRunner> AerospaceProvider<R> {
 
     /// Restore a scene by focusing each workspace in turn.
     ///
-    /// Before replaying, the scene is collapsed by the workspaces' *current*
-    /// monitor: only the last workspace targeting each monitor survives. On fewer
-    /// monitors (e.g. a laptop unplugged from external displays) workspaces that
-    /// now share a screen collapse to a single focus instead of flickering through
-    /// each, and focus still lands on the captured-focused space since it is last.
+    /// Rejects empty scenes, oversized scenes (> `MAX_SCENE_WORKSPACES`), and
+    /// any invalid workspace names (e.g. leading `-` flag injection) before
+    /// spawning any subprocess.
     pub fn focus_scene(&self, names: &[String]) -> Result<(), ProviderError> {
         if names.is_empty() {
             return Err(ProviderError::InvalidTarget("empty scene".to_string()));
         }
+        if names.len() > MAX_SCENE_WORKSPACES {
+            return Err(ProviderError::InvalidTarget(format!(
+                "scene has {} workspaces (max {MAX_SCENE_WORKSPACES})",
+                names.len()
+            )));
+        }
+        for name in names {
+            validate_workspace_name(name)?;
+        }
+
         let plan = collapse_scene_by_monitor(names, self.workspace_monitors().ok().as_ref());
 
         let mut last = Ok(());
@@ -295,15 +420,17 @@ impl<R: CommandRunner> Provider for AerospaceProvider<R> {
     fn jump(&self, target: &Target, opts: &JumpOptions) -> Result<(), ProviderError> {
         match target {
             Target::AerospaceWorkspace { workspace } => {
+                let ws = validate_workspace_name(workspace)?;
                 let cmd = match opts.mode {
                     JumpMode::Summon => "summon-workspace",
                     JumpMode::Workspace => "workspace",
                 };
-                self.exec(&[cmd, workspace]).map(|_| ())
+                self.exec(&[cmd, ws]).map(|_| ())
             }
             Target::AerospaceScene { workspaces } => self.focus_scene(workspaces),
             Target::AerospaceWindow { window_id } => {
-                self.exec(&["focus", "--window-id", window_id]).map(|_| ())
+                let wid = validate_window_id(window_id)?;
+                self.exec(&["focus", "--window-id", wid]).map(|_| ())
             }
             other => Err(ProviderError::InvalidTarget(format!(
                 "AeroSpace cannot handle target for provider '{}'",

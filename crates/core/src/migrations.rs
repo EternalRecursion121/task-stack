@@ -64,8 +64,11 @@ fn convert_legacy_jump(
             Ok((Some(serde_json::to_string(&t)?), None))
         }
         "scene" => {
-            let workspaces: Vec<String> =
-                serde_json::from_str(val).unwrap_or_else(|_| vec![val.to_string()]);
+            let workspaces: Vec<String> = match serde_json::from_str(val) {
+                Ok(list) => list,
+                Err(_) if val.starts_with('[') => return Ok((None, None)),
+                Err(_) => vec![val.to_string()],
+            };
             if workspaces.is_empty() {
                 return Ok((None, None));
             }

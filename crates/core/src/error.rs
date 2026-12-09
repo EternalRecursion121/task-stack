@@ -26,6 +26,9 @@ pub enum StoreError {
 
     #[error("invalid setting value for '{key}': {value}")]
     InvalidSetting { key: String, value: String },
+
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
 }
 
 /// Errors returned by jump/capture providers.
