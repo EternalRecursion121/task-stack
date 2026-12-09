@@ -3583,6 +3583,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "task-stack-providers"
+version = "0.1.0"
+dependencies = [
+ "task-stack-core",
+ "url",
+]
+
+[[package]]
 name = "tauri"
 version = "2.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
