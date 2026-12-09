@@ -54,12 +54,22 @@ export default function App() {
   const [captureId, setCaptureId] = useState<string | null>(null);
 
   const measureRef = useRef<HTMLDivElement>(null);
+  // Monotonic counters prevent an in-flight bootstrap snapshot from overwriting
+  // newer `tasks-changed` events or local mutations that arrived first.
+  const tasksEpochRef = useRef(0);
+  const settingsEpochRef = useRef(0);
 
   // ---- initial load + backend events ----
   useEffect(() => {
+    const bootTasksEpoch = tasksEpochRef.current;
+    const bootSettingsEpoch = settingsEpochRef.current;
     api.bootstrap().then((b) => {
-      setTasks(b.tasks);
-      setSettings(b.settings);
+      if (tasksEpochRef.current === bootTasksEpoch) {
+        setTasks(b.tasks);
+      }
+      if (settingsEpochRef.current === bootSettingsEpoch) {
+        setSettings(b.settings);
+      }
       setProviders(b.providers);
       setHotkeyErrors(b.hotkey_errors);
       if (b.app_info) setAppInfo(b.app_info);
@@ -70,12 +80,25 @@ export default function App() {
     });
     // Native ⌘↑/⌘↓ and ⌘←/⌘→ corner snapping report the new corner back to keep us in sync.
     const unCorner = listen<Corner>("corner-changed", (e) => {
+      settingsEpochRef.current += 1;
       setSettings((s) => ({ ...s, corner: e.payload }));
     });
     // External DB writes (CLI / future hooks) trigger a live refresh.
     const unChanged = listen("tasks-changed", () => {
-      api.listTasks().then(setTasks).catch(() => {});
-      api.getSettings().then(setSettings).catch(() => {});
+      const tEpoch = ++tasksEpochRef.current;
+      const sEpoch = ++settingsEpochRef.current;
+      api
+        .listTasks()
+        .then((next) => {
+          if (tasksEpochRef.current === tEpoch) setTasks(next);
+        })
+        .catch(() => {});
+      api
+        .getSettings()
+        .then((next) => {
+          if (settingsEpochRef.current === sEpoch) setSettings(next);
+        })
+        .catch(() => {});
     });
     // Capture hotkeys: capture current context from the primary provider and
     // open a fresh task straight into rename mode.
@@ -86,6 +109,7 @@ export default function App() {
       try {
         const captured = await api.captureTarget(scope);
         const t = await api.createTask(captured.suggested_title || "New task", null, captured.target);
+        tasksEpochRef.current += 1;
         setTasks((prev) => [t, ...prev]);
         setCaptureId(t.id);
       } catch (err) {
@@ -133,11 +157,18 @@ export default function App() {
   }, [collapsed, view, tasks, doneOpen]);
 
   // ---- local mutation helpers ----
-  const replace = (t: Task) => setTasks((prev) => prev.map((x) => (x.id === t.id ? t : x)));
-  const remove = (id: string) => setTasks((prev) => prev.filter((x) => x.id !== id));
+  const replace = (t: Task) => {
+    tasksEpochRef.current += 1;
+    setTasks((prev) => prev.map((x) => (x.id === t.id ? t : x)));
+  };
+  const remove = (id: string) => {
+    tasksEpochRef.current += 1;
+    setTasks((prev) => prev.filter((x) => x.id !== id));
+  };
 
   const updateSettings = useCallback(async (patch: SettingsPatch) => {
     const res = await api.updateSettings(patch);
+    settingsEpochRef.current += 1;
     setSettings(res.settings);
     setHotkeyErrors(res.hotkey_errors);
   }, []);
@@ -180,6 +211,7 @@ export default function App() {
     }
     try {
       const t = await api.createTask(parsed.title, parsed.project, target);
+      tasksEpochRef.current += 1;
       setTasks((prev) => [t, ...prev]);
       setDraft("");
     } catch (e) {
@@ -191,6 +223,7 @@ export default function App() {
   // rolling back if the DB write rejects.
   const applyOrder = (reordered: Task[]) => {
     const prevTasks = tasks;
+    tasksEpochRef.current += 1;
     setTasks(reorderGroup(prevTasks, reordered));
     api.reorder(reordered.map((t) => t.id)).catch((err) => {
       console.error("reorder failed:", err);
@@ -204,6 +237,7 @@ export default function App() {
     const prevTasks = tasks;
     const result = deferTaskInGroup(prevTasks, t.id);
     if (!result) return;
+    tasksEpochRef.current += 1;
     setTasks(result.nextTasks);
     api.reorder(result.reorderedIds).catch((err) => {
       console.error("defer reorder failed:", err);

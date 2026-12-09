@@ -42,24 +42,26 @@ pub struct UpdateSettingsResponse {
 
 #[tauri::command]
 pub async fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
+    // Probe providers and OS version BEFORE snapshotting SQLite so tasks added
+    // by the CLI during startup probes are included in the bootstrap response.
+    let reg = Arc::clone(&state.providers);
+    let (providers, os_version) = tauri::async_runtime::spawn_blocking(move || {
+        let infos = reg.infos();
+        let os_version = platform::os_version();
+        (infos, os_version)
+    })
+    .await
+    .map_err(map_err)?;
+
     let (tasks, settings) = {
         let store = state.store.lock().map_err(map_err)?;
         let tasks = store.list_tasks().map_err(map_err)?;
         let settings = store.get_settings().map_err(map_err)?;
         (tasks, settings)
     };
+    let tasks = state.providers.resolve_tasks(tasks);
 
     let hotkey_errors = state.hotkey_errors.lock().map_err(map_err)?.clone();
-
-    let reg = Arc::clone(&state.providers);
-    let (tasks, providers, os_version) = tauri::async_runtime::spawn_blocking(move || {
-        let views = reg.resolve_tasks(tasks);
-        let infos = reg.infos();
-        let os_version = platform::os_version();
-        (views, infos, os_version)
-    })
-    .await
-    .map_err(map_err)?;
 
     Ok(Bootstrap {
         tasks,

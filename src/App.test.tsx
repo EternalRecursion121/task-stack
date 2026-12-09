@@ -71,6 +71,7 @@ interface BackendState {
   autostart: boolean;
   calls: { cmd: string; payload: unknown }[];
   failNext: Record<string, string>;
+  bootstrapGate?: Promise<void>;
 }
 
 function setupBackend(overrides: Partial<BackendState> = {}): BackendState {
@@ -99,14 +100,16 @@ function setupBackend(overrides: Partial<BackendState> = {}): BackendState {
       }
 
       switch (cmd) {
-        case "bootstrap":
-          return {
+        case "bootstrap": {
+          const snapshot = {
             tasks: structuredClone(state.tasks),
             settings: structuredClone(state.settings),
             providers: structuredClone(state.providers),
             hotkey_errors: structuredClone(state.hotkeyErrors),
             app_info: { app_version: "0.1.0", os_version: "macOS 15.3" },
           };
+          return state.bootstrapGate?.then(() => snapshot) ?? snapshot;
+        }
         case "list_tasks":
           return structuredClone(state.tasks);
         case "create_task": {
@@ -333,6 +336,27 @@ describe("App component integration", () => {
       await emit("tasks-changed", null);
     });
     expect(await screen.findByText("Added via CLI")).toBeInTheDocument();
+  });
+
+  it("keeps a task added by the CLI while bootstrap is waiting for provider health", async () => {
+    let finishBootstrap!: () => void;
+    const bootstrapGate = new Promise<void>((resolve) => {
+      finishBootstrap = resolve;
+    });
+    const backend = setupBackend({ bootstrapGate });
+    render(<App />);
+    await waitFor(() => expect(backend.calls.some((call) => call.cmd === "bootstrap")).toBe(true));
+
+    backend.tasks.push(makeTask({ id: "cli-1", title: "Added during startup" }));
+    await act(async () => {
+      await emit("tasks-changed", null);
+    });
+    expect(await screen.findByText("Added during startup")).toBeInTheDocument();
+
+    await act(async () => {
+      finishBootstrap();
+    });
+    expect(screen.queryByText("Added during startup")).toBeInTheDocument();
   });
 
   it("manages settings, hotkey rejection rollback, and provider setup states", async () => {
