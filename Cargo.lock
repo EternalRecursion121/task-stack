@@ -3554,11 +3554,11 @@ version = "0.1.0"
 dependencies = [
  "block",
  "cocoa",
- "dirs 5.0.1",
  "objc",
- "rusqlite",
  "serde",
  "serde_json",
+ "task-stack-core",
+ "task-stack-providers",
  "tauri",
  "tauri-build",
  "tauri-nspanel",
@@ -3566,7 +3566,6 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-opener",
  "tauri-plugin-positioner",
- "uuid",
 ]
 
 [[package]]

@@ -1,0 +1,9 @@
+#[cfg(not(target_os = "macos"))]
+mod fallback;
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[cfg(not(target_os = "macos"))]
+pub use fallback::{hide, install_corner_key_monitor, is_visible, setup_panel, show};
+#[cfg(target_os = "macos")]
+pub use macos::{hide, install_corner_key_monitor, is_visible, setup_panel, show};
