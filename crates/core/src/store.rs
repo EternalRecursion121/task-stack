@@ -302,10 +302,12 @@ impl Store {
 }
 
 fn configure_connection(conn: &mut Connection, enable_wal: bool) -> Result<(), StoreError> {
+    // Set busy_timeout FIRST so concurrent openers setting journal_mode=WAL
+    // wait cleanly instead of failing with SQLITE_BUSY.
+    conn.pragma_update(None, "busy_timeout", 5000)?;
     if enable_wal {
         conn.pragma_update(None, "journal_mode", "WAL")?;
     }
-    conn.pragma_update(None, "busy_timeout", 5000)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     Ok(())
 }

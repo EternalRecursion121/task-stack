@@ -1,4 +1,4 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
 use crate::error::StoreError;
 use crate::model::Target;
@@ -6,8 +6,11 @@ use crate::settings::HotkeyAction;
 
 pub const CURRENT_VERSION: i32 = 1;
 
-/// Run any pending schema migrations inside transactions using `PRAGMA user_version`.
+/// Run any pending schema migrations inside `IMMEDIATE` transactions using
+/// `PRAGMA user_version`, avoiding TOCTOU races when multiple processes open a
+/// fresh database simultaneously.
 pub fn run(conn: &mut Connection) -> Result<(), StoreError> {
+    // Fast read-only check before taking a write lock on already-migrated DBs.
     let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version > CURRENT_VERSION {
         return Err(StoreError::UnsupportedSchemaVersion {
@@ -104,8 +107,22 @@ fn convert_legacy_jump(
 }
 
 fn migrate_to_v1(conn: &mut Connection) -> Result<(), StoreError> {
-    let had_tasks_table = table_exists(conn, "tasks")?;
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    // Re-check schema version under the IMMEDIATE write lock in case another
+    // process completed the migration while we waited.
+    let version: i32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version > CURRENT_VERSION {
+        return Err(StoreError::UnsupportedSchemaVersion {
+            found: version,
+            max: CURRENT_VERSION,
+        });
+    }
+    if version >= 1 {
+        return Ok(());
+    }
+
+    let had_tasks_table = table_exists(&tx, "tasks")?;
 
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS settings (
