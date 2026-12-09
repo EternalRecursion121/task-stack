@@ -1,7 +1,9 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Read};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use task_stack_core::{
@@ -60,9 +62,13 @@ pub fn validate_workspace_name(name: &str) -> Result<&str, ProviderError> {
 }
 
 /// Validate an AeroSpace window ID before passing it to `--window-id`.
-/// AeroSpace window IDs are positive integers; reject flags, control chars, and non-digits.
+/// AeroSpace window IDs are strictly positive 64-bit integers; reject `0`,
+/// overflow values, flags, control chars, and non-digits.
 pub fn validate_window_id(id: &str) -> Result<&str, ProviderError> {
-    if id.is_empty() || id.len() > 32 || !id.chars().all(|c| c.is_ascii_digit()) {
+    let valid = !id.is_empty()
+        && id.chars().all(|c| c.is_ascii_digit())
+        && id.parse::<u64>().ok().is_some_and(|n| n > 0);
+    if !valid {
         return Err(ProviderError::InvalidTarget(format!(
             "invalid AeroSpace window id '{id}'"
         )));
@@ -88,19 +94,34 @@ pub trait CommandRunner: Send + Sync {
 /// and bounded stdout/stderr capture.
 pub struct SystemAerospaceRunner {
     timeout: Duration,
+    /// When `None`, prefer known Homebrew locations before `PATH`. When `Some`,
+    /// invoke the exact command/path (useful for deterministic `PATH` tests).
+    binary: Option<PathBuf>,
 }
 
 impl Default for SystemAerospaceRunner {
     fn default() -> Self {
         Self {
             timeout: DEFAULT_TIMEOUT,
+            binary: None,
         }
     }
 }
 
 impl SystemAerospaceRunner {
     pub fn with_timeout(timeout: Duration) -> Self {
-        Self { timeout }
+        Self {
+            timeout,
+            binary: None,
+        }
+    }
+
+    /// Resolve `aerospace` strictly via `PATH`, bypassing Homebrew hardcoded paths.
+    pub fn with_path_lookup(timeout: Duration) -> Self {
+        Self {
+            timeout,
+            binary: Some(PathBuf::from("aerospace")),
+        }
     }
 }
 
@@ -118,27 +139,65 @@ fn aerospace_bin() -> &'static str {
         .unwrap_or("aerospace")
 }
 
-fn read_bounded<R: Read + Send + 'static>(mut reader: R) -> std::thread::JoinHandle<Vec<u8>> {
+struct PipeCapture {
+    buf: Arc<Mutex<Vec<u8>>>,
+    done: mpsc::Receiver<()>,
+}
+
+fn spawn_bounded_reader<R: Read + Send + 'static>(mut reader: R) -> PipeCapture {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let buf_clone = Arc::clone(&buf);
+    let (tx, rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = reader.by_ref().take(MAX_OUTPUT_BYTES).read_to_end(&mut buf);
-        // Drain any remaining bytes silently so the child never blocks on a full pipe.
-        let _ = std::io::copy(&mut reader, &mut std::io::sink());
-        buf
-    })
+        let mut chunk = [0u8; 4096];
+        let mut total: u64 = 0;
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if total < MAX_OUTPUT_BYTES {
+                        let keep = ((MAX_OUTPUT_BYTES - total) as usize).min(n);
+                        if let Ok(mut guard) = buf_clone.lock() {
+                            guard.extend_from_slice(&chunk[..keep]);
+                        }
+                        total += keep as u64;
+                    }
+                }
+            }
+        }
+        let _ = tx.try_send(());
+    });
+    PipeCapture { buf, done: rx }
+}
+
+impl PipeCapture {
+    fn collect_until(self, deadline: Instant) -> Vec<u8> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if !remaining.is_zero() {
+            let _ = self.done.recv_timeout(remaining);
+        }
+        self.buf
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
 }
 
 impl CommandRunner for SystemAerospaceRunner {
     fn run(&self, args: &[&str]) -> Result<CmdOutput, std::io::Error> {
-        let mut child = Command::new(aerospace_bin())
+        let bin: Cow<'_, std::path::Path> = match &self.binary {
+            Some(p) => Cow::Borrowed(p.as_path()),
+            None => Cow::Borrowed(std::path::Path::new(aerospace_bin())),
+        };
+        let mut child = Command::new(bin.as_os_str())
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
 
-        let stdout_handle = child.stdout.take().map(read_bounded);
-        let stderr_handle = child.stderr.take().map(read_bounded);
+        let stdout_cap = child.stdout.take().map(spawn_bounded_reader);
+        let stderr_cap = child.stderr.take().map(spawn_bounded_reader);
 
         let deadline = Instant::now() + self.timeout;
         let status = loop {
@@ -159,11 +218,13 @@ impl CommandRunner for SystemAerospaceRunner {
             std::thread::sleep(Duration::from_millis(10));
         };
 
-        let stdout_bytes = stdout_handle
-            .and_then(|h| h.join().ok())
+        // Drain pipe readers strictly within the same overall deadline so a
+        // helper child that inherited stdout/stderr cannot hang past timeout.
+        let stdout_bytes = stdout_cap
+            .map(|c| c.collect_until(deadline))
             .unwrap_or_default();
-        let stderr_bytes = stderr_handle
-            .and_then(|h| h.join().ok())
+        let stderr_bytes = stderr_cap
+            .map(|c| c.collect_until(deadline))
             .unwrap_or_default();
 
         Ok(CmdOutput {
@@ -189,6 +250,12 @@ impl AerospaceProvider<SystemAerospaceRunner> {
     pub fn system_with_timeout(timeout: Duration) -> Self {
         Self {
             runner: SystemAerospaceRunner::with_timeout(timeout),
+        }
+    }
+
+    pub fn system_with_path_lookup(timeout: Duration) -> Self {
+        Self {
+            runner: SystemAerospaceRunner::with_path_lookup(timeout),
         }
     }
 }
@@ -311,11 +378,19 @@ impl<R: CommandRunner> AerospaceProvider<R> {
 
         let plan = collapse_scene_by_monitor(names, self.workspace_monitors().ok().as_ref());
 
-        let mut last = Ok(());
+        // Best-effort replay every workspace in `plan`, but surface any partial
+        // failure rather than letting a later success overwrite an earlier error.
+        let mut errors = Vec::new();
         for name in &plan {
-            last = self.exec(&["workspace", name]).map(|_| ());
+            if let Err(err) = self.exec(&["workspace", name]) {
+                errors.push(format!("{name}: {err}"));
+            }
         }
-        last
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(ProviderError::Failed(errors.join("; ")))
+        }
     }
 }
 

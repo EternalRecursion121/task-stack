@@ -251,6 +251,37 @@ fn aerospace_focus_scene_executes_collapsed_plan() {
 }
 
 #[test]
+fn aerospace_scene_reports_earlier_failure_after_focusing_final_workspace() {
+    let inner = MockRunner::new(vec![
+        ok_out("A|1\nB|2\n"),
+        err_out("workspace A is unavailable"),
+        ok_out(""),
+    ]);
+    let provider = AerospaceProvider::with_runner(SharedRunner(Arc::clone(&inner)));
+
+    let result = provider.focus_scene(&["A".into(), "B".into()]);
+
+    assert_eq!(inner.calls().last().unwrap(), &vec!["workspace", "B"]);
+    assert!(result.is_err(), "a partial restore should report an error");
+}
+
+#[test]
+fn aerospace_rejects_zero_window_id_before_running_command() {
+    let inner = MockRunner::new(vec![ok_out("")]);
+    let provider = AerospaceProvider::with_runner(SharedRunner(Arc::clone(&inner)));
+
+    let result = provider.jump(
+        &Target::AerospaceWindow {
+            window_id: "0".into(),
+        },
+        &JumpOptions::default(),
+    );
+
+    assert!(matches!(result, Err(ProviderError::InvalidTarget(_))));
+    assert!(inner.calls().is_empty());
+}
+
+#[test]
 fn aerospace_setup_and_empty_scene_error() {
     let inner = MockRunner::new(vec![ok_out("")]);
     let provider = AerospaceProvider::with_runner(SharedRunner(Arc::clone(&inner)));

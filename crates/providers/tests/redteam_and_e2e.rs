@@ -185,6 +185,11 @@ case "$FAKE_AERO_MODE" in
     sleep 10
     exit 0
     ;;
+  inherited-pipes)
+    sleep 2 &
+    echo "2"
+    exit 0
+    ;;
   *)
     echo "unexpected mode" >&2
     exit 1
@@ -199,7 +204,7 @@ esac
     let new_path = format!("{}:{}", dir.path().display(), orig_path.to_string_lossy());
     std::env::set_var("PATH", &new_path);
 
-    let provider = AerospaceProvider::system_with_timeout(Duration::from_millis(250));
+    let provider = AerospaceProvider::system_with_path_lookup(Duration::from_millis(250));
 
     // 1. OK mode: status, scene capture, and collapsed scene jump.
     std::env::set_var("FAKE_AERO_MODE", "ok");
@@ -246,6 +251,12 @@ esac
         "timeout took too long: {elapsed:?}"
     );
 
+    // The parent can exit while a helper still owns its output pipes.
+    std::env::set_var("FAKE_AERO_MODE", "inherited-pipes");
+    let start = Instant::now();
+    let _ = provider.focused_workspace();
+    let inherited_pipe_elapsed = start.elapsed();
+
     // 5. Missing binary mode: empty PATH dir without aerospace.
     let empty_dir = tempdir().unwrap();
     std::env::set_var("PATH", empty_dir.path());
@@ -256,6 +267,10 @@ esac
     // Restore PATH and clean up env var.
     std::env::set_var("PATH", &orig_path);
     std::env::remove_var("FAKE_AERO_MODE");
+    assert!(
+        inherited_pipe_elapsed < Duration::from_secs(1),
+        "subprocess deadline did not cover pipe readers: {inherited_pipe_elapsed:?}"
+    );
 }
 
 proptest! {
@@ -280,8 +295,10 @@ proptest! {
     }
 
     #[test]
-    fn prop_validate_window_id_accepts_only_digits(s in ".*") {
-        let is_valid = !s.is_empty() && s.len() <= 32 && s.chars().all(|c| c.is_ascii_digit());
+    fn prop_validate_window_id_accepts_only_positive_u64(s in ".*") {
+        let is_valid = !s.is_empty()
+            && s.chars().all(|c| c.is_ascii_digit())
+            && s.parse::<u64>().ok().is_some_and(|n| n > 0);
         prop_assert_eq!(validate_window_id(&s).is_ok(), is_valid);
     }
 

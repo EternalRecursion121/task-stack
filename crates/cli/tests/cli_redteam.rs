@@ -9,6 +9,34 @@ fn cli() -> Command {
     Command::new(assert_cmd::cargo::cargo_bin!("task-stack"))
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_jump_reports_failed_url_launcher() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let task = Store::open(&path)
+        .unwrap()
+        .create_task(
+            "Website",
+            None,
+            Some(task_stack_core::Target::Url {
+                url: "https://example.com/".into(),
+            }),
+        )
+        .unwrap();
+    let launcher = dir.path().join("xdg-open");
+    std::fs::write(&launcher, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    cli()
+        .env("PATH", dir.path())
+        .args(["--db", path.to_str().unwrap(), "jump", &task.id])
+        .assert()
+        .failure();
+}
+
 #[test]
 fn cli_rejects_bad_ids_ambiguous_prefixes_and_empty_titles() {
     let dir = tempdir().unwrap();
