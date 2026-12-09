@@ -8,3 +8,7 @@ authors.workspace = true
 [dependencies]
 task-stack-core = { path = "../core" }
 url.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
