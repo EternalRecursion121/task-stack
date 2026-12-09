@@ -1,0 +1,17 @@
+[package]
+name = "task-stack-core"
+description = "Core task model, SQLite store, migrations, settings, and provider traits for task-stack"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+dirs.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
