@@ -11,6 +11,46 @@ use task_stack_core::{
 };
 
 #[test]
+fn id_prefix_matching_treats_wildcards_as_literals() {
+    let store = Store::open_in_memory().unwrap();
+    store.create_task("only task", None, None).unwrap();
+    assert!(matches!(
+        store.resolve_task_id("%"),
+        Err(StoreError::NotFound(_))
+    ));
+}
+
+#[test]
+fn deferring_a_completed_task_leaves_its_order_unchanged() {
+    let mut store = Store::open_in_memory().unwrap();
+    let task = store.create_task("completed task", None, None).unwrap();
+    let completed = store.set_state(&task.id, TaskState::Done).unwrap();
+    store.create_task("active task", None, None).unwrap();
+
+    let _ = store.defer_task(&task.id);
+
+    assert_eq!(store.get_task(&task.id).unwrap().sort, completed.sort);
+}
+
+#[test]
+fn malformed_target_type_does_not_hide_unrelated_tasks() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let store = Store::open(&path).unwrap();
+    let good = store.create_task("healthy row", None, None).unwrap();
+    let bad = store.create_task("malformed row", None, None).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE tasks SET target = X'00' WHERE id = ?1", [&bad.id])
+        .unwrap();
+
+    let tasks = store
+        .list_tasks()
+        .expect("a malformed target should not block the list");
+    assert!(tasks.iter().any(|task| task.id == good.id));
+}
+
+#[test]
 fn fresh_db_uses_new_non_colliding_defaults() {
     let store = Store::open_in_memory().unwrap();
     assert_eq!(store.schema_version().unwrap(), migrations::CURRENT_VERSION);

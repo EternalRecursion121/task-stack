@@ -1,8 +1,10 @@
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, Row, TransactionBehavior};
 
 use crate::error::StoreError;
 use crate::model::Target;
 use crate::settings::HotkeyAction;
+use crate::store::now_millis;
 
 pub const CURRENT_VERSION: i32 = 1;
 
@@ -69,7 +71,12 @@ fn convert_legacy_jump(
         "scene" => {
             let workspaces: Vec<String> = match serde_json::from_str(val) {
                 Ok(list) => list,
-                Err(_) if val.starts_with('[') => return Ok((None, None)),
+                Err(_) if val.starts_with('[') => {
+                    return Ok((
+                        None,
+                        Some(format!("[migrated malformed scene target]: {val}")),
+                    ));
+                }
                 Err(_) => vec![val.to_string()],
             };
             if workspaces.is_empty() {
@@ -198,22 +205,23 @@ fn migrate_to_v1(conn: &mut Connection) -> Result<(), StoreError> {
             }
         };
 
+        let fallback_now = now_millis();
         let legacy_rows: Vec<LegacyRow> = {
             let mut stmt = tx.prepare(select_sql)?;
             let mapped = stmt.query_map([], |r| {
                 Ok(LegacyRow {
-                    id: r.get(0)?,
-                    title: r.get(1)?,
-                    state: r.get(2)?,
-                    project: r.get(3)?,
-                    jump_type: r.get(4)?,
-                    jump_value: r.get(5)?,
-                    target: r.get(6)?,
-                    notes: r.get(7)?,
-                    sort: r.get(8)?,
-                    created_at: r.get(9)?,
-                    updated_at: r.get(10)?,
-                    completed_at: r.get(11)?,
+                    id: req_text(r, 0)?,
+                    title: opt_text(r, 1).unwrap_or_else(|| "Untitled task".to_string()),
+                    state: opt_text(r, 2).unwrap_or_else(|| "active".to_string()),
+                    project: opt_text(r, 3),
+                    jump_type: opt_text(r, 4),
+                    jump_value: opt_text(r, 5),
+                    target: opt_text(r, 6),
+                    notes: opt_text(r, 7),
+                    sort: int_or(r, 8, 0),
+                    created_at: int_or(r, 9, fallback_now),
+                    updated_at: int_or(r, 10, fallback_now),
+                    completed_at: opt_int(r, 11),
                 })
             })?;
             mapped.collect::<rusqlite::Result<Vec<_>>>()?
@@ -281,4 +289,35 @@ fn migrate_to_v1(conn: &mut Connection) -> Result<(), StoreError> {
     tx.pragma_update(None, "user_version", CURRENT_VERSION)?;
     tx.commit()?;
     Ok(())
+}
+
+fn req_text(row: &Row, idx: usize) -> rusqlite::Result<String> {
+    match row.get_ref(idx)? {
+        ValueRef::Text(b) => Ok(String::from_utf8_lossy(b).into_owned()),
+        ValueRef::Integer(i) => Ok(i.to_string()),
+        ValueRef::Real(f) => Ok(f.to_string()),
+        ValueRef::Null | ValueRef::Blob(_) => row.get(idx),
+    }
+}
+
+fn opt_text(row: &Row, idx: usize) -> Option<String> {
+    match row.get_ref(idx).ok()? {
+        ValueRef::Text(b) => Some(String::from_utf8_lossy(b).into_owned()),
+        ValueRef::Integer(i) => Some(i.to_string()),
+        ValueRef::Real(f) => Some(f.to_string()),
+        ValueRef::Null | ValueRef::Blob(_) => None,
+    }
+}
+
+fn int_or(row: &Row, idx: usize, fallback: i64) -> i64 {
+    opt_int(row, idx).unwrap_or(fallback)
+}
+
+fn opt_int(row: &Row, idx: usize) -> Option<i64> {
+    match row.get_ref(idx).ok()? {
+        ValueRef::Integer(i) => Some(i),
+        ValueRef::Real(f) => Some(f as i64),
+        ValueRef::Text(b) => std::str::from_utf8(b).ok()?.trim().parse::<i64>().ok(),
+        ValueRef::Null | ValueRef::Blob(_) => None,
+    }
 }

@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, Row};
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, ErrorCode, Row};
 
 use crate::error::StoreError;
 use crate::migrations;
@@ -30,6 +31,11 @@ pub struct Store {
 impl Store {
     /// Open (creating parent directories if needed) a SQLite database at `path`,
     /// configure WAL + `busy_timeout`, and run pending migrations.
+    ///
+    /// Retries transient `SQLITE_BUSY` / `SQLITE_LOCKED` errors during the
+    /// initial WAL mode switch and migration, because SQLite can immediately
+    /// return `SQLITE_BUSY` when multiple processes simultaneously transition a
+    /// brand-new database into WAL mode.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let path = path.as_ref();
         if let Some(parent) = path.parent() {
@@ -38,9 +44,21 @@ impl Store {
             }
         }
         let mut conn = Connection::open(path)?;
-        configure_connection(&mut conn, true)?;
-        migrations::run(&mut conn)?;
-        Ok(Self { conn })
+        let jitter = u64::from(std::process::id() % 17);
+        const MAX_ATTEMPTS: usize = 40;
+        let mut last_err = None;
+        for attempt in 0..MAX_ATTEMPTS {
+            match init_connection(&mut conn, true) {
+                Ok(()) => return Ok(Self { conn }),
+                Err(err) if is_busy_error(&err) && attempt + 1 < MAX_ATTEMPTS => {
+                    last_err = Some(err);
+                    let delay_ms = (10 + (attempt as u64) * 15).min(150) + jitter;
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(last_err.expect("retry loop exhausted without error"))
     }
 
     /// Open the default database at `~/.task-stack/state.db`.
@@ -91,15 +109,19 @@ impl Store {
             })
     }
 
-    /// Resolve a full task ID or unique ID prefix (useful for CLI commands).
+    /// Resolve a full task ID or unique literal ID prefix (useful for CLI commands).
     pub fn resolve_task_id(&self, id_or_prefix: &str) -> Result<String, StoreError> {
+        if id_or_prefix.is_empty() {
+            return Err(StoreError::NotFound(String::new()));
+        }
         if self.get_task(id_or_prefix).is_ok() {
             return Ok(id_or_prefix.to_string());
         }
-        let pattern = format!("{id_or_prefix}%");
-        let mut stmt = self.conn.prepare("SELECT id FROM tasks WHERE id LIKE ?1")?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM tasks WHERE substr(id, 1, length(?1)) = ?1")?;
         let matches: Vec<String> = stmt
-            .query_map([pattern], |r| r.get(0))?
+            .query_map([id_or_prefix], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         match matches.len() {
             0 => Err(StoreError::NotFound(id_or_prefix.to_string())),
@@ -219,8 +241,14 @@ impl Store {
     }
 
     /// Move an active task to the bottom of the active queue.
+    /// Rejects completed tasks so their position in Done is never altered.
     pub fn defer_task(&mut self, id: &str) -> Result<Task, StoreError> {
         let target_task = self.get_task(id)?;
+        if target_task.state != TaskState::Active {
+            return Err(StoreError::InvalidInput(
+                "cannot defer a completed task".to_string(),
+            ));
+        }
         let active_ids: Vec<String> = self
             .list_tasks()?
             .into_iter()
@@ -301,6 +329,19 @@ impl Store {
     }
 }
 
+fn init_connection(conn: &mut Connection, enable_wal: bool) -> Result<(), StoreError> {
+    configure_connection(conn, enable_wal)?;
+    migrations::run(conn)
+}
+
+fn is_busy_error(err: &StoreError) -> bool {
+    matches!(
+        err,
+        StoreError::Sqlite(rusqlite::Error::SqliteFailure(ffi, _))
+            if matches!(ffi.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+    )
+}
+
 fn configure_connection(conn: &mut Connection, enable_wal: bool) -> Result<(), StoreError> {
     // Set busy_timeout FIRST so concurrent openers setting journal_mode=WAL
     // wait cleanly instead of failing with SQLITE_BUSY.
@@ -328,26 +369,42 @@ fn serialize_target(target: Option<&Target>) -> Result<Option<String>, StoreErro
         .map_err(Into::into)
 }
 
+fn opt_text_col(row: &Row, col: &str) -> Option<String> {
+    match row.get_ref(col).ok()? {
+        ValueRef::Text(b) => Some(String::from_utf8_lossy(b).into_owned()),
+        ValueRef::Integer(i) => Some(i.to_string()),
+        ValueRef::Real(f) => Some(f.to_string()),
+        ValueRef::Null | ValueRef::Blob(_) => None,
+    }
+}
+
+fn opt_int_col(row: &Row, col: &str) -> Option<i64> {
+    match row.get_ref(col).ok()? {
+        ValueRef::Integer(i) => Some(i),
+        ValueRef::Real(f) => Some(f as i64),
+        ValueRef::Text(b) => std::str::from_utf8(b).ok()?.trim().parse::<i64>().ok(),
+        ValueRef::Null | ValueRef::Blob(_) => None,
+    }
+}
+
 fn row_to_task(row: &Row) -> rusqlite::Result<Task> {
-    let raw_state: String = row.get("state")?;
+    let raw_state = opt_text_col(row, "state").unwrap_or_else(|| "active".to_string());
     let state = TaskState::from_str(&raw_state).unwrap_or(TaskState::Active);
 
-    let raw_target: Option<String> = row.get("target")?;
-    let target = match raw_target {
-        Some(raw) if !raw.trim().is_empty() => Target::from_stored_json(&raw).ok(),
-        _ => None,
-    };
+    let target = opt_text_col(row, "target")
+        .filter(|raw| !raw.trim().is_empty())
+        .and_then(|raw| Target::from_stored_json(&raw).ok());
 
     Ok(Task {
         id: row.get("id")?,
-        title: row.get("title")?,
+        title: opt_text_col(row, "title").unwrap_or_default(),
         state,
-        project: row.get("project")?,
+        project: opt_text_col(row, "project"),
         target,
-        notes: row.get("notes")?,
-        sort: row.get("sort")?,
-        created_at: row.get("created_at")?,
-        updated_at: row.get("updated_at")?,
-        completed_at: row.get("completed_at")?,
+        notes: opt_text_col(row, "notes"),
+        sort: opt_int_col(row, "sort").unwrap_or(0),
+        created_at: opt_int_col(row, "created_at").unwrap_or(0),
+        updated_at: opt_int_col(row, "updated_at").unwrap_or(0),
+        completed_at: opt_int_col(row, "completed_at"),
     })
 }

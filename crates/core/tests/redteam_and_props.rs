@@ -127,6 +127,15 @@ fn v0_migration_handles_nulls_malformed_scenes_idempotency_and_rollback() {
     assert_eq!(store.get_task("nulls").unwrap().state, TaskState::Active);
     assert_eq!(store.get_task("nulls").unwrap().target, None);
     assert_eq!(store.get_task("bad-sc").unwrap().target, None);
+    assert!(
+        store
+            .get_task("bad-sc")
+            .unwrap()
+            .notes
+            .as_deref()
+            .is_some_and(|notes| notes.contains("[\"1\", 123")),
+        "the original scene should remain recoverable after migration"
+    );
     assert_eq!(store.get_task("empty-sc").unwrap().target, None);
     assert_eq!(store.get_task("empty-ws").unwrap().target, None);
     let cmd = store.get_task("cmd-only").unwrap();
@@ -169,6 +178,30 @@ fn newer_schema_version_refuses_without_modifying_database() {
         .unwrap();
     assert_eq!(version, 99);
     assert_eq!(sentinel, "untouched");
+}
+
+#[test]
+fn v0_migration_keeps_healthy_rows_accessible_with_bad_sort_value() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("legacy.db");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE tasks (
+            id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL,
+            project TEXT, jump_type TEXT, jump_value TEXT, notes TEXT,
+            sort INTEGER NOT NULL, created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL, completed_at INTEGER
+         );
+         INSERT INTO tasks VALUES
+            ('good', 'Healthy task', 'active', NULL, NULL, NULL, NULL, 0, 1, 1, NULL),
+            ('bad', 'Bad sort value', 'active', NULL, NULL, NULL, NULL, 'unknown', 2, 2, NULL);",
+    )
+    .unwrap();
+    drop(conn);
+
+    let store = Store::open(&path).expect("a bad sort value should not prevent startup");
+    assert_eq!(store.get_task("good").unwrap().title, "Healthy task");
+    assert_eq!(store.get_task("bad").unwrap().title, "Bad sort value");
 }
 
 #[test]
@@ -274,6 +307,32 @@ fn concurrent_writers_and_reorder_race_without_sqlite_busy_or_data_loss() {
     assert_eq!(all.len(), 5 + 30);
     let unique: HashSet<&str> = all.iter().map(|t| t.id.as_str()).collect();
     assert_eq!(unique.len(), 35);
+}
+
+#[test]
+fn concurrent_first_open_on_fresh_db_never_fails_with_database_locked() {
+    for round in 0..5 {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join(format!("fresh_{round}.db"));
+        let barrier = Arc::new(Barrier::new(12));
+        let mut handles = Vec::new();
+        for i in 0..12 {
+            let p = db_path.clone();
+            let b = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                let store = Store::open(&p).expect("concurrent first Store::open must not fail");
+                store
+                    .create_task(&format!("r{round}-t{i}"), None, None)
+                    .unwrap();
+            }));
+        }
+        for h in handles {
+            h.join().expect("opener thread panicked");
+        }
+        let store = Store::open(&db_path).unwrap();
+        assert_eq!(store.list_tasks().unwrap().len(), 12);
+    }
 }
 
 proptest! {
