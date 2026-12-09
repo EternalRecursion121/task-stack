@@ -82,9 +82,15 @@ export interface CaptureResult {
   badge: TargetBadge;
 }
 
+export interface AppInfo {
+  app_version: string;
+  os_version: string;
+}
+
 export interface Bootstrap {
   tasks: Task[];
   settings: Settings;
   providers: ProviderInfo[];
   hotkey_errors: HotkeyErrors;
+  app_info?: AppInfo;
 }

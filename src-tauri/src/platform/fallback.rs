@@ -2,6 +2,10 @@ use tauri::{App, AppHandle, Manager};
 
 pub fn setup_panel(_app: &mut App) {}
 
+pub fn os_version() -> String {
+    std::env::consts::OS.to_string()
+}
+
 pub fn is_visible(app: &AppHandle) -> bool {
     app.get_webview_window("main")
         .and_then(|w| w.is_visible().ok())

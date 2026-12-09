@@ -60,6 +60,7 @@ pub fn run() {
             commands::provider_setup,
             commands::capture_target,
             commands::jump_task,
+            commands::open_url,
         ])
         .setup(move |app| {
             platform::setup_panel(app);

@@ -9,6 +9,7 @@ use task_stack_core::{
 use tauri::{AppHandle, Manager, State};
 
 use crate::hotkeys;
+use crate::platform;
 use crate::state::AppState;
 use crate::window;
 
@@ -17,11 +18,18 @@ fn map_err<E: std::fmt::Display>(e: E) -> String {
 }
 
 #[derive(Serialize)]
+pub struct AppInfo {
+    pub app_version: String,
+    pub os_version: String,
+}
+
+#[derive(Serialize)]
 pub struct Bootstrap {
     pub tasks: Vec<TaskView>,
     pub settings: Settings,
     pub providers: Vec<ProviderInfo>,
     pub hotkey_errors: BTreeMap<HotkeyAction, String>,
+    pub app_info: AppInfo,
 }
 
 #[derive(Serialize)]
@@ -44,10 +52,11 @@ pub async fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> 
     let hotkey_errors = state.hotkey_errors.lock().map_err(map_err)?.clone();
 
     let reg = Arc::clone(&state.providers);
-    let (tasks, providers) = tauri::async_runtime::spawn_blocking(move || {
+    let (tasks, providers, os_version) = tauri::async_runtime::spawn_blocking(move || {
         let views = reg.resolve_tasks(tasks);
         let infos = reg.infos();
-        (views, infos)
+        let os_version = platform::os_version();
+        (views, infos, os_version)
     })
     .await
     .map_err(map_err)?;
@@ -57,6 +66,10 @@ pub async fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> 
         settings,
         providers,
         hotkey_errors,
+        app_info: AppInfo {
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            os_version,
+        },
     })
 }
 
@@ -301,6 +314,18 @@ pub async fn jump_task(state: State<'_, AppState>, id: String) -> Result<(), Str
     };
     let reg = Arc::clone(&state.providers);
     tauri::async_runtime::spawn_blocking(move || reg.jump(&target, &JumpOptions { mode }))
+        .await
+        .map_err(map_err)?
+        .map_err(map_err)
+}
+
+/// Open an external http/https URL through the same validated `UrlProvider`
+/// used by task jumps (never via a separate unvalidated opener path).
+#[tauri::command]
+pub async fn open_url(state: State<'_, AppState>, url: String) -> Result<(), String> {
+    let reg = Arc::clone(&state.providers);
+    let target = Target::Url { url };
+    tauri::async_runtime::spawn_blocking(move || reg.jump(&target, &JumpOptions::default()))
         .await
         .map_err(map_err)?
         .map_err(map_err)

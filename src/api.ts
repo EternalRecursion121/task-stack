@@ -49,6 +49,7 @@ export const api = {
   captureTarget: (scope: CaptureScope, providerId: string | null = null) =>
     invoke<CaptureResult>("capture_target", { providerId, scope }),
   jumpTask: (id: string) => invoke<void>("jump_task", { id }),
+  openUrl: (url: string) => invoke<void>("open_url", { url }),
 
   hideWindow: () => invoke<void>("hide_window"),
   setSize: (width: number, height: number) => invoke<void>("set_size", { width, height }),

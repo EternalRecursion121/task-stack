@@ -8,6 +8,7 @@ import {
   reorderGroup,
   stepCorner,
 } from "./tasks";
+import { buildBugReportUrl, FEEDBACK_URL } from "./feedback";
 import type { Corner, Direction, Task, TaskState } from "../types";
 
 function makeTask(id: string, state: TaskState, sort = 0): Task {
@@ -184,5 +185,25 @@ describe("formatBadge", () => {
       label: "example.com",
       tooltip: undefined,
     });
+  });
+});
+
+describe("feedback URLs", () => {
+  it("builds feedback chooser and prefilled bug report URLs safely", () => {
+    expect(FEEDBACK_URL).toBe(
+      "https://github.com/EternalRecursion121/task-stack/issues/new/choose",
+    );
+    expect(buildBugReportUrl(null)).toBe(
+      "https://github.com/EternalRecursion121/task-stack/issues/new?template=bug_report.yml",
+    );
+    const url = new URL(
+      buildBugReportUrl({ app_version: "0.1.0", os_version: "macOS 15.3" }),
+    );
+    expect(url.origin + url.pathname).toBe(
+      "https://github.com/EternalRecursion121/task-stack/issues/new",
+    );
+    expect(url.searchParams.get("template")).toBe("bug_report.yml");
+    expect(url.searchParams.get("app_version")).toBe("0.1.0");
+    expect(url.searchParams.get("macos_version")).toBe("macOS 15.3");
   });
 });

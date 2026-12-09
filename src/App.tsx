@@ -11,6 +11,7 @@ import { SortableContext, arrayMove, verticalListSortingStrategy } from "@dnd-ki
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import type {
+  AppInfo,
   CaptureScope,
   Corner,
   HotkeyErrors,
@@ -43,6 +44,7 @@ export default function App() {
   const [settings, setSettings] = useState<SettingsT>(INITIAL_SETTINGS);
   const [hotkeyErrors, setHotkeyErrors] = useState<HotkeyErrors>({});
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [doneOpen, setDoneOpen] = useState(false);
   const [view, setView] = useState<"list" | "settings">("list");
@@ -60,6 +62,7 @@ export default function App() {
       setSettings(b.settings);
       setProviders(b.providers);
       setHotkeyErrors(b.hotkey_errors);
+      if (b.app_info) setAppInfo(b.app_info);
     });
     const unSettings = listen("open-settings", () => {
       setCollapsed(false);
@@ -283,6 +286,7 @@ export default function App() {
           settings={settings}
           hotkeyErrors={hotkeyErrors}
           providers={providers}
+          appInfo={appInfo}
           onUpdateSettings={updateSettings}
           onProvidersChange={setProviders}
           onClose={() => setView("list")}

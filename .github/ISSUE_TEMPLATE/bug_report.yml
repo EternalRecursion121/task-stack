@@ -1,0 +1,48 @@
+name: Bug report
+description: Report a bug or unexpected behavior in task-stack
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Fields below are prefilled when opened from Settings → Report a bug.
+  - type: input
+    id: app_version
+    attributes:
+      label: task-stack version
+      placeholder: "e.g. 0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: macos_version
+    attributes:
+      label: macOS version
+      placeholder: "e.g. macOS 15.3"
+    validations:
+      required: true
+  - type: input
+    id: aerospace_version
+    attributes:
+      label: AeroSpace version (if using AeroSpace)
+      placeholder: "Output of `aerospace --version`, or N/A"
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What did you do right before it broke?
+      placeholder: |
+        1. Open task-stack
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+      description: What did you expect to happen, and what happened instead?
+    validations:
+      required: true

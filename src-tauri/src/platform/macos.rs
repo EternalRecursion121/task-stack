@@ -37,6 +37,18 @@ pub fn setup_panel(app: &mut App) {
     }
 }
 
+pub fn os_version() -> String {
+    std::process::Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|v| !v.is_empty())
+        .map(|v| format!("macOS {v}"))
+        .unwrap_or_else(|| "macOS".to_string())
+}
+
 pub fn is_visible(app: &AppHandle) -> bool {
     if let Ok(panel) = app.get_webview_panel("main") {
         return panel.is_visible();

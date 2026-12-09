@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { buildBugReportUrl, FEEDBACK_URL } from "../logic/feedback";
 import type {
+  AppInfo,
   Corner,
   HotkeyAction,
   HotkeyErrors,
@@ -14,6 +16,7 @@ interface Props {
   settings: SettingsT;
   hotkeyErrors: HotkeyErrors;
   providers: ProviderInfo[];
+  appInfo: AppInfo | null;
   onUpdateSettings: (patch: SettingsPatch) => Promise<void>;
   onProvidersChange: (providers: ProviderInfo[]) => void;
   onClose: () => void;
@@ -40,6 +43,7 @@ export default function Settings({
   settings,
   hotkeyErrors,
   providers,
+  appInfo,
   onUpdateSettings,
   onProvidersChange,
   onClose,
@@ -190,6 +194,25 @@ export default function Settings({
             )}
           </div>
         ))}
+      </div>
+
+      <div className="mt-3 flex items-center justify-between gap-2 border-t border-white/10 pt-2.5 text-[11px]">
+        <button
+          onClick={() => {
+            api.openUrl(FEEDBACK_URL).catch(() => {});
+          }}
+          className="rounded bg-white/[0.08] px-2 py-1 text-white/75 hover:bg-white/15 hover:text-white"
+        >
+          Send feedback
+        </button>
+        <button
+          onClick={() => {
+            api.openUrl(buildBugReportUrl(appInfo)).catch(() => {});
+          }}
+          className="rounded px-2 py-1 text-white/50 hover:bg-white/10 hover:text-white/85"
+        >
+          Report a bug
+        </button>
       </div>
     </div>
   );

@@ -105,6 +105,7 @@ function setupBackend(overrides: Partial<BackendState> = {}): BackendState {
             settings: structuredClone(state.settings),
             providers: structuredClone(state.providers),
             hotkey_errors: structuredClone(state.hotkeyErrors),
+            app_info: { app_version: "0.1.0", os_version: "macOS 15.3" },
           };
         case "list_tasks":
           return structuredClone(state.tasks);
@@ -221,6 +222,7 @@ function setupBackend(overrides: Partial<BackendState> = {}): BackendState {
           };
         }
         case "jump_task":
+        case "open_url":
         case "step_corner":
         case "set_size":
         case "hide_window":
@@ -409,6 +411,28 @@ describe("App component integration", () => {
     expect(
       screen.queryByText("Shortcut already registered by Spotlight"),
     ).not.toBeInTheDocument();
+
+    // Send feedback and Report a bug open GitHub issues through the safe open_url command
+    await user.click(screen.getByRole("button", { name: "Send feedback" }));
+    expect(
+      backend.calls.some(
+        (c) =>
+          c.cmd === "open_url" &&
+          (c.payload as { url: string }).url ===
+            "https://github.com/EternalRecursion121/task-stack/issues/new/choose",
+      ),
+    ).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: "Report a bug" }));
+    const bugCall = backend.calls.find(
+      (c) =>
+        c.cmd === "open_url" &&
+        (c.payload as { url: string }).url.includes("template=bug_report.yml"),
+    );
+    expect(bugCall).toBeDefined();
+    const bugUrl = new URL((bugCall!.payload as { url: string }).url);
+    expect(bugUrl.searchParams.get("app_version")).toBe("0.1.0");
+    expect(bugUrl.searchParams.get("macos_version")).toBe("macOS 15.3");
 
     // Close settings
     await user.click(screen.getByRole("button", { name: "done" }));
