@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { Task } from "../types";
+import { formatBadge } from "../logic/tasks";
 
 const DOT: Record<string, string> = {
   active: "bg-emerald-400",
@@ -51,6 +52,7 @@ export default function TaskRow({
   };
 
   const hasJump = !!task.target;
+  const badge = formatBadge(task.badge);
   const done = task.state === "done";
 
   const commitRename = () => {
@@ -119,18 +121,18 @@ export default function TaskRow({
             )}
           </div>
         )}
-        {hasJump && task.badge && !editing && (
+        {hasJump && badge && !editing && (
           <div className="flex items-center gap-1 truncate text-[10px] text-white/35">
-            {task.badge.glyph && (
+            {badge.glyph && (
               <span
                 className="shrink-0 rounded bg-white/[0.08] px-1 text-white/45"
-                title={task.badge.tooltip ?? undefined}
+                title={badge.tooltip}
               >
-                {task.badge.glyph}
+                {badge.glyph}
               </span>
             )}
-            <span className="truncate" title={task.badge.tooltip ?? undefined}>
-              → {task.badge.label}
+            <span className="truncate" title={badge.tooltip}>
+              → {badge.label}
             </span>
           </div>
         )}

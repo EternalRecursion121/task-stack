@@ -22,6 +22,7 @@ import type {
 } from "./types";
 import TaskRow from "./components/TaskRow";
 import Settings from "./components/Settings";
+import { deferTaskInGroup, parseQuickAdd, reorderGroup } from "./logic/tasks";
 
 const WIDTH = 340;
 const MAX_HEIGHT = 680;
@@ -163,11 +164,8 @@ export default function App() {
 
   // ---- actions ----
   const addTask = useCallback(async () => {
-    const raw = draft.trim();
-    if (!raw) return;
-    const m = raw.match(/#(\S+)/);
-    const project = m ? m[1] : null;
-    const title = raw.replace(/#\S+/, "").trim() || raw;
+    const parsed = parseQuickAdd(draft);
+    if (!parsed) return;
     let target: Target | null = null;
     if (bindNext) {
       try {
@@ -177,34 +175,50 @@ export default function App() {
         /* no capture provider available — add without a binding */
       }
     }
-    const t = await api.createTask(title, project, target);
-    setTasks((prev) => [t, ...prev]);
-    setDraft("");
+    try {
+      const t = await api.createTask(parsed.title, parsed.project, target);
+      setTasks((prev) => [t, ...prev]);
+      setDraft("");
+    } catch (e) {
+      console.error("create task failed:", e);
+    }
   }, [draft, bindNext]);
 
-  // Persist a new order for a group of tasks, reflecting it locally first.
+  // Persist a new order for a group of tasks, reflecting it locally first and
+  // rolling back if the DB write rejects.
   const applyOrder = (reordered: Task[]) => {
-    const order = new Map(reordered.map((t, i) => [t.id, i]));
-    setTasks((prev) =>
-      [...prev].sort((x, y) => {
-        const ix = order.get(x.id);
-        const iy = order.get(y.id);
-        if (ix !== undefined && iy !== undefined) return ix - iy;
-        return 0;
-      }),
-    );
-    api.reorder(reordered.map((t) => t.id)).catch(() => {});
+    const prevTasks = tasks;
+    setTasks(reorderGroup(prevTasks, reordered));
+    api.reorder(reordered.map((t) => t.id)).catch((err) => {
+      console.error("reorder failed:", err);
+      setTasks(prevTasks);
+    });
   };
 
   // Defer: drop the task to the bottom of the active queue so what you can act
   // on rises to the top.
-  const defer = (t: Task) => applyOrder([...active.filter((x) => x.id !== t.id), t]);
+  const defer = (t: Task) => {
+    const prevTasks = tasks;
+    const result = deferTaskInGroup(prevTasks, t.id);
+    if (!result) return;
+    setTasks(result.nextTasks);
+    api.reorder(result.reorderedIds).catch((err) => {
+      console.error("defer reorder failed:", err);
+      setTasks(prevTasks);
+    });
+  };
 
-  const complete = (t: Task) => api.setState(t.id, "done").then(replace);
-  const reopen = (t: Task) => api.setState(t.id, "active").then(replace);
-  const del = (t: Task) => api.deleteTask(t.id).then(() => remove(t.id));
+  const complete = (t: Task) =>
+    api.setState(t.id, "done").then(replace).catch((e) => console.error("complete failed:", e));
+  const reopen = (t: Task) =>
+    api.setState(t.id, "active").then(replace).catch((e) => console.error("reopen failed:", e));
+  const del = (t: Task) =>
+    api.deleteTask(t.id).then(() => remove(t.id)).catch((e) => console.error("delete failed:", e));
   const rename = (t: Task, title: string) =>
-    api.updateTitle(t.id, title, t.project).then(replace);
+    api
+      .updateTitle(t.id, title, t.project)
+      .then(replace)
+      .catch((e) => console.error("rename failed:", e));
   const jump = (t: Task) => {
     if (t.target) {
       api.jumpTask(t.id).catch((e) => console.error("jump failed:", e));
