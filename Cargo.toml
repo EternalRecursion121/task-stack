@@ -29,3 +29,9 @@ tempfile = "3"
 proptest = "1"
 assert_cmd = "2"
 predicates = "3"
+
+# Newer macOS dyld rejects proc-macro dylibs stripped with the release default
+# (strip = "debuginfo"): "mis-aligned LINKEDIT string pool". Build-time crates
+# (proc macros, build scripts) don't ship, so leave them unstripped.
+[profile.release.build-override]
+strip = false
