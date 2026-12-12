@@ -52,5 +52,6 @@ export const api = {
   openUrl: (url: string) => invoke<void>("open_url", { url }),
 
   hideWindow: () => invoke<void>("hide_window"),
+  quitApp: () => invoke<void>("quit_app"),
   setSize: (width: number, height: number) => invoke<void>("set_size", { width, height }),
 };

@@ -249,6 +249,11 @@ pub fn hide_window(app: AppHandle) {
     window::hide_panel(&app);
 }
 
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
 /// Record the requested logical size and, if the panel is currently visible,
 /// resize and re-pin strictly within the panel's current monitor work area.
 #[tauri::command]

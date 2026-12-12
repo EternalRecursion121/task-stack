@@ -197,21 +197,31 @@ export default function Settings({
       </div>
 
       <div className="mt-3 flex items-center justify-between gap-2 border-t border-white/10 pt-2.5 text-[11px]">
+        <div className="flex items-center gap-1">
+          <button
+            onClick={() => {
+              api.openUrl(FEEDBACK_URL).catch(() => {});
+            }}
+            className="rounded bg-white/[0.08] px-2 py-1 text-white/75 hover:bg-white/15 hover:text-white"
+          >
+            Send feedback
+          </button>
+          <button
+            onClick={() => {
+              api.openUrl(buildBugReportUrl(appInfo)).catch(() => {});
+            }}
+            className="rounded px-2 py-1 text-white/50 hover:bg-white/10 hover:text-white/85"
+          >
+            Report a bug
+          </button>
+        </div>
         <button
           onClick={() => {
-            api.openUrl(FEEDBACK_URL).catch(() => {});
+            api.quitApp().catch(() => {});
           }}
-          className="rounded bg-white/[0.08] px-2 py-1 text-white/75 hover:bg-white/15 hover:text-white"
+          className="rounded px-2 py-1 text-red-300/70 hover:bg-red-500/15 hover:text-red-200"
         >
-          Send feedback
-        </button>
-        <button
-          onClick={() => {
-            api.openUrl(buildBugReportUrl(appInfo)).catch(() => {});
-          }}
-          className="rounded px-2 py-1 text-white/50 hover:bg-white/10 hover:text-white/85"
-        >
-          Report a bug
+          Quit
         </button>
       </div>
     </div>

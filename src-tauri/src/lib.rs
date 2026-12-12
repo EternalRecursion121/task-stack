@@ -53,6 +53,7 @@ pub fn run() {
             commands::get_autostart,
             commands::set_autostart,
             commands::hide_window,
+            commands::quit_app,
             commands::set_size,
             commands::list_providers,
             commands::provider_setup,
