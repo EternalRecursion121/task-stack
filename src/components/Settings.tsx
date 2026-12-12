@@ -1,31 +1,80 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import type { AeroStatus, Settings as SettingsT } from "../types";
+import { buildBugReportUrl, FEEDBACK_URL } from "../logic/feedback";
+import type {
+  AppInfo,
+  Corner,
+  HotkeyAction,
+  HotkeyErrors,
+  JumpMode,
+  ProviderInfo,
+  Settings as SettingsT,
+  SettingsPatch,
+} from "../types";
 
 interface Props {
   settings: SettingsT;
-  aero: AeroStatus;
-  onPatch: (patch: Partial<SettingsT>) => void;
-  onAeroRefresh: () => void;
+  hotkeyErrors: HotkeyErrors;
+  providers: ProviderInfo[];
+  appInfo: AppInfo | null;
+  onUpdateSettings: (patch: SettingsPatch) => Promise<void>;
+  onProvidersChange: (providers: ProviderInfo[]) => void;
   onClose: () => void;
 }
 
-const CORNERS = [
+const CORNERS: readonly (readonly [Corner, string])[] = [
   ["top-left", "↖"],
   ["top-right", "↗"],
   ["bottom-left", "↙"],
   ["bottom-right", "↘"],
-] as const;
+];
 
-export default function Settings({ settings, aero, onPatch, onAeroRefresh, onClose }: Props) {
+const HOTKEY_FIELDS: readonly {
+  action: HotkeyAction;
+  label: string;
+  placeholder?: string;
+}[] = [
+  { action: "summon", label: "Global hotkey" },
+  { action: "capture_scene", label: "Capture scene (all monitors)", placeholder: "off" },
+  { action: "capture_workspace", label: "Capture workspace (focused)", placeholder: "off" },
+];
+
+export default function Settings({
+  settings,
+  hotkeyErrors,
+  providers,
+  appInfo,
+  onUpdateSettings,
+  onProvidersChange,
+  onClose,
+}: Props) {
   const [autostart, setAutostart] = useState(false);
-  const [hotkey, setHotkey] = useState(settings.hotkey);
-  const [captureHotkey, setCaptureHotkey] = useState(settings.capture_hotkey);
-  const [captureWsHotkey, setCaptureWsHotkey] = useState(settings.capture_ws_hotkey);
+  const [hotkeyDrafts, setHotkeyDrafts] = useState<Record<HotkeyAction, string>>(settings.hotkeys);
+  const [editError, setEditError] = useState<Partial<Record<HotkeyAction, string>>>({});
+
+  useEffect(() => {
+    setHotkeyDrafts(settings.hotkeys);
+  }, [settings.hotkeys]);
 
   useEffect(() => {
     api.getAutostart().then(setAutostart).catch(() => {});
   }, []);
+
+  const commitHotkey = async (action: HotkeyAction) => {
+    const next = hotkeyDrafts[action].trim();
+    const current = settings.hotkeys[action] ?? "";
+    if (next === current) {
+      setEditError((prev) => ({ ...prev, [action]: undefined }));
+      return;
+    }
+    try {
+      await onUpdateSettings({ hotkeys: { [action]: next } });
+      setEditError((prev) => ({ ...prev, [action]: undefined }));
+    } catch (err) {
+      setHotkeyDrafts((prev) => ({ ...prev, [action]: current }));
+      setEditError((prev) => ({ ...prev, [action]: String(err) }));
+    }
+  };
 
   return (
     <div className="px-3 pb-3">
@@ -47,8 +96,7 @@ export default function Settings({ settings, aero, onPatch, onAeroRefresh, onClo
             <button
               key={key}
               onClick={() => {
-                api.setCorner(key);
-                onPatch({ corner: key });
+                onUpdateSettings({ corner: key }).catch(() => {});
               }}
               className={`flex h-7 w-7 items-center justify-center rounded-md text-sm
                 ${settings.corner === key ? "bg-white/20 text-white" : "bg-white/[0.06] text-white/55 hover:bg-white/10"}`}
@@ -59,61 +107,43 @@ export default function Settings({ settings, aero, onPatch, onAeroRefresh, onClo
         </div>
       </Field>
 
-      <Field label="Global hotkey">
-        <input
-          value={hotkey}
-          onChange={(e) => setHotkey(e.target.value)}
-          onBlur={() => {
-            if (hotkey.trim()) {
-              api.setHotkey(hotkey.trim());
-              onPatch({ hotkey: hotkey.trim() });
-            }
-          }}
-          spellCheck={false}
-          className="w-40 rounded bg-white/[0.06] px-2 py-1 text-right text-[12px] outline-none focus:bg-white/10"
-        />
-      </Field>
-
-      <Field label="Capture scene (all monitors)">
-        <input
-          value={captureHotkey}
-          onChange={(e) => setCaptureHotkey(e.target.value)}
-          onBlur={() => {
-            const v = captureHotkey.trim();
-            api.setCaptureHotkey(v);
-            onPatch({ capture_hotkey: v });
-          }}
-          spellCheck={false}
-          placeholder="off"
-          className="w-40 rounded bg-white/[0.06] px-2 py-1 text-right text-[12px] outline-none focus:bg-white/10 placeholder:text-white/30"
-        />
-      </Field>
-
-      <Field label="Capture workspace (focused)">
-        <input
-          value={captureWsHotkey}
-          onChange={(e) => setCaptureWsHotkey(e.target.value)}
-          onBlur={() => {
-            const v = captureWsHotkey.trim();
-            api.setCaptureWsHotkey(v);
-            onPatch({ capture_ws_hotkey: v });
-          }}
-          spellCheck={false}
-          placeholder="off"
-          className="w-40 rounded bg-white/[0.06] px-2 py-1 text-right text-[12px] outline-none focus:bg-white/10 placeholder:text-white/30"
-        />
-      </Field>
+      {HOTKEY_FIELDS.map(({ action, label, placeholder }) => {
+        const errMsg = editError[action] ?? hotkeyErrors[action];
+        return (
+          <div key={action}>
+            <Field label={label}>
+              <input
+                value={hotkeyDrafts[action] ?? ""}
+                onChange={(e) =>
+                  setHotkeyDrafts((prev) => ({ ...prev, [action]: e.target.value }))
+                }
+                onBlur={() => {
+                  commitHotkey(action);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                }}
+                spellCheck={false}
+                placeholder={placeholder}
+                className="w-40 rounded bg-white/[0.06] px-2 py-1 text-right text-[12px] outline-none focus:bg-white/10 placeholder:text-white/30"
+              />
+            </Field>
+            {errMsg && (
+              <div className="-mt-1 pb-1 text-right text-[10px] text-amber-300/80">{errMsg}</div>
+            )}
+          </div>
+        );
+      })}
 
       <Field label="Click jumps by">
-        <Toggle
+        <Toggle<JumpMode>
           options={[
             ["workspace", "focus"],
             ["summon", "pull here"],
           ]}
           value={settings.jump_mode}
           onChange={(v) => {
-            api.setSetting("jump_mode", v);
-            onPatch({ jump_mode: v });
+            onUpdateSettings({ jump_mode: v }).catch(() => {});
           }}
         />
       </Field>
@@ -122,8 +152,7 @@ export default function Settings({ settings, aero, onPatch, onAeroRefresh, onClo
         <Switch
           on={settings.auto_collapse}
           onChange={(on) => {
-            api.setSetting("auto_collapse", String(on));
-            onPatch({ auto_collapse: on });
+            onUpdateSettings({ auto_collapse: on }).catch(() => {});
           }}
         />
       </Field>
@@ -137,31 +166,53 @@ export default function Settings({ settings, aero, onPatch, onAeroRefresh, onClo
         />
       </Field>
 
-      <div className="mt-3 rounded-md bg-white/[0.04] p-2 text-[11px]">
-        <div className="mb-1 flex items-center gap-1.5">
-          <span
-            className={`h-1.5 w-1.5 rounded-full ${
-              aero.server_enabled ? "bg-emerald-400" : "bg-amber-400"
-            }`}
-          />
-          <span className="text-white/70">
-            AeroSpace{" "}
-            {!aero.installed
-              ? "not installed"
-              : aero.server_enabled
-                ? "connected"
-                : "server disabled"}
-          </span>
-        </div>
-        {aero.installed && !aero.server_enabled && (
-          <button
-            onClick={() => api.aerospaceEnable().then(onAeroRefresh)}
-            className="rounded bg-white/10 px-2 py-0.5 text-white/80 hover:bg-white/20"
-          >
-            Enable server
-          </button>
-        )}
-        {aero.message && <div className="mt-1 text-white/35">{aero.message}</div>}
+      <div className="mt-3 space-y-2">
+        {providers.map((provider) => (
+          <div key={provider.id} className="rounded-md bg-white/[0.04] p-2 text-[11px]">
+            <div className="mb-1 flex items-center gap-1.5">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  provider.status.health === "ready" ? "bg-emerald-400" : "bg-amber-400"
+                }`}
+              />
+              <span className="text-white/70">
+                {provider.name} {provider.status.summary}
+              </span>
+            </div>
+            {provider.status.setup_label && (
+              <button
+                onClick={() =>
+                  api.providerSetup(provider.id).then(onProvidersChange).catch(() => {})
+                }
+                className="rounded bg-white/10 px-2 py-0.5 text-white/80 hover:bg-white/20"
+              >
+                {provider.status.setup_label}
+              </button>
+            )}
+            {provider.status.message && (
+              <div className="mt-1 text-white/35">{provider.status.message}</div>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-3 flex items-center justify-between gap-2 border-t border-white/10 pt-2.5 text-[11px]">
+        <button
+          onClick={() => {
+            api.openUrl(FEEDBACK_URL).catch(() => {});
+          }}
+          className="rounded bg-white/[0.08] px-2 py-1 text-white/75 hover:bg-white/15 hover:text-white"
+        >
+          Send feedback
+        </button>
+        <button
+          onClick={() => {
+            api.openUrl(buildBugReportUrl(appInfo)).catch(() => {});
+          }}
+          className="rounded px-2 py-1 text-white/50 hover:bg-white/10 hover:text-white/85"
+        >
+          Report a bug
+        </button>
       </div>
     </div>
   );
@@ -189,14 +240,14 @@ function Switch({ on, onChange }: { on: boolean; onChange: (on: boolean) => void
   );
 }
 
-function Toggle({
+function Toggle<T extends string>({
   options,
   value,
   onChange,
 }: {
-  options: readonly (readonly [string, string])[];
-  value: string;
-  onChange: (v: string) => void;
+  options: readonly (readonly [T, string])[];
+  value: T;
+  onChange: (v: T) => void;
 }) {
   return (
     <div className="flex rounded-md bg-white/[0.06] p-0.5">

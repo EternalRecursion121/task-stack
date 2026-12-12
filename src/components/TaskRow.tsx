@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { Task } from "../types";
+import { formatBadge } from "../logic/tasks";
 
 const DOT: Record<string, string> = {
   active: "bg-emerald-400",
@@ -16,6 +17,7 @@ const STATE_LABEL: Record<string, string> = {
 interface Props {
   task: Task;
   autoEdit?: boolean;
+  onEditDone?: () => void;
   onJump: (t: Task) => void;
   onDefer: (t: Task) => void;
   onComplete: (t: Task) => void;
@@ -28,6 +30,7 @@ interface Props {
 export default function TaskRow({
   task,
   autoEdit = false,
+  onEditDone,
   onJump,
   onDefer,
   onComplete,
@@ -48,28 +51,22 @@ export default function TaskRow({
     opacity: isDragging ? 0.5 : 1,
   };
 
-  const hasJump = !!task.jump_type && !!task.jump_value;
+  const hasJump = !!task.target;
+  const badge = formatBadge(task.badge);
   const done = task.state === "done";
-
-  // A scene is a JSON list of workspaces (one per monitor); render it as a
-  // dotted trail of space names. Everything else shows its raw value.
-  let jumpLabel = task.jump_value ?? "";
-  let sceneCount = 0;
-  if (task.jump_type === "scene" && task.jump_value) {
-    try {
-      const names: string[] = JSON.parse(task.jump_value);
-      sceneCount = names.length;
-      jumpLabel = names.join(" · ");
-    } catch {
-      /* fall back to the raw value */
-    }
-  }
 
   const commitRename = () => {
     const next = draft.trim();
     if (next && next !== task.title) onRename(task, next);
     else setDraft(task.title);
     setEditing(false);
+    onEditDone?.();
+  };
+
+  const cancelRename = () => {
+    setDraft(task.title);
+    setEditing(false);
+    onEditDone?.();
   };
 
   return (
@@ -100,10 +97,7 @@ export default function TaskRow({
             onBlur={commitRename}
             onKeyDown={(e) => {
               if (e.key === "Enter") commitRename();
-              if (e.key === "Escape") {
-                setDraft(task.title);
-                setEditing(false);
-              }
+              if (e.key === "Escape") cancelRename();
             }}
             onClick={(e) => e.stopPropagation()}
             className="w-full rounded bg-white/10 px-1 py-0.5 text-[13px] outline-none"
@@ -127,24 +121,19 @@ export default function TaskRow({
             )}
           </div>
         )}
-        {hasJump && !editing && (
+        {hasJump && badge && !editing && (
           <div className="flex items-center gap-1 truncate text-[10px] text-white/35">
-            {task.jump_type === "scene" ? (
+            {badge.glyph && (
               <span
                 className="shrink-0 rounded bg-white/[0.08] px-1 text-white/45"
-                title={`Scene — ${sceneCount} workspace${sceneCount === 1 ? "" : "s"} across monitors`}
+                title={badge.tooltip}
               >
-                ⧉ {sceneCount}
+                {badge.glyph}
               </span>
-            ) : task.jump_type === "workspace" ? (
-              <span
-                className="shrink-0 rounded bg-white/[0.08] px-1 text-white/45"
-                title="Single workspace (focused monitor only)"
-              >
-                ▭
-              </span>
-            ) : null}
-            <span className="truncate">→ {jumpLabel}</span>
+            )}
+            <span className="truncate" title={badge.tooltip}>
+              → {badge.label}
+            </span>
           </div>
         )}
       </div>

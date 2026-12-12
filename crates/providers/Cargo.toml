@@ -1,0 +1,14 @@
+[package]
+name = "task-stack-providers"
+description = "Jump and capture providers (AeroSpace, URL) for task-stack"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+task-stack-core = { path = "../core" }
+url.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true

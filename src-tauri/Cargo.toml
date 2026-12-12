@@ -1,9 +1,9 @@
 [package]
 name = "task-stack"
-version = "0.1.0"
+version.workspace = true
 description = "An always-on corner heads-up display for parallel work"
-authors = ["Samuel Ratnam"]
-edition = "2021"
+authors.workspace = true
+edition.workspace = true
 
 [lib]
 name = "task_stack_lib"
@@ -18,17 +18,15 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cargo-cli
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+task-stack-core = { path = "../crates/core" }
+task-stack-providers = { path = "../crates/providers" }
 tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
 tauri-plugin-opener = "2"
-tauri-plugin-positioner = { version = "2", features = ["tray-icon"] }
 # Non-activating macOS panel: a tiling WM (AeroSpace) ignores it and summoning
 # it never steals focus from the app underneath.
-tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-rusqlite = { version = "0.32", features = ["bundled"] }
-uuid = { version = "1", features = ["v4"] }
-dirs = "5"
+tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", rev = "18ffb9a201fbf6fedfaa382fd4b92315ea30ab1a" }
+serde.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-global-shortcut = "2"

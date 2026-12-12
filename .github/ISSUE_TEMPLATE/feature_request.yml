@@ -1,0 +1,26 @@
+name: Feature / idea
+description: Suggest a new provider, workflow improvement, or idea
+title: "[idea]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What workflow problem are you trying to solve?
+      placeholder: "e.g. I use yabai / native macOS Spaces instead of AeroSpace..."
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like task-stack to do?
+      description: Keep in mind task-stack aims to stay a minimal, single-click corner HUD.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Window manager, editor, CLI/hook setup, or screenshots (optional).
+    validations:
+      required: false

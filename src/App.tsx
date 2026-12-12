@@ -10,86 +10,106 @@ import {
 import { SortableContext, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
-import type { AeroStatus, JumpType, Settings as SettingsT, Task } from "./types";
+import type {
+  AppInfo,
+  CaptureScope,
+  Corner,
+  HotkeyErrors,
+  ProviderInfo,
+  Settings as SettingsT,
+  SettingsPatch,
+  Target,
+  Task,
+} from "./types";
 import TaskRow from "./components/TaskRow";
 import Settings from "./components/Settings";
+import { deferTaskInGroup, parseQuickAdd, reorderGroup } from "./logic/tasks";
 
 const WIDTH = 340;
 const MAX_HEIGHT = 680;
 
-const DEFAULT_SETTINGS: SettingsT = {
+const INITIAL_SETTINGS: SettingsT = {
   corner: "top-right",
-  hotkey: "CmdOrCtrl+Space",
-  capture_hotkey: "CmdOrCtrl+Shift+Space",
-  capture_ws_hotkey: "CmdOrCtrl+Alt+Space",
+  hotkeys: {
+    summon: "CmdOrCtrl+Shift+Space",
+    capture_scene: "CmdOrCtrl+Alt+Shift+Space",
+    capture_workspace: "Alt+Shift+Space",
+  },
   jump_mode: "workspace",
   auto_collapse: false,
 };
 
 export default function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
-  const [settings, setSettings] = useState<SettingsT>(DEFAULT_SETTINGS);
-  const [aero, setAero] = useState<AeroStatus>({
-    installed: false,
-    server_enabled: false,
-    message: null,
-  });
+  const [settings, setSettings] = useState<SettingsT>(INITIAL_SETTINGS);
+  const [hotkeyErrors, setHotkeyErrors] = useState<HotkeyErrors>({});
+  const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [doneOpen, setDoneOpen] = useState(false);
   const [view, setView] = useState<"list" | "settings">("list");
   const [draft, setDraft] = useState("");
   const [bindNext, setBindNext] = useState(false);
-  // Task just created by the capture hotkey — it opens straight into rename mode.
+  // Task just created by a capture hotkey — opens straight into rename mode.
   const [captureId, setCaptureId] = useState<string | null>(null);
 
   const measureRef = useRef<HTMLDivElement>(null);
+  // Monotonic counters prevent an in-flight bootstrap snapshot from overwriting
+  // newer `tasks-changed` events or local mutations that arrived first.
+  const tasksEpochRef = useRef(0);
+  const settingsEpochRef = useRef(0);
 
-  // ---- initial load + tray "settings" event ----
+  // ---- initial load + backend events ----
   useEffect(() => {
+    const bootTasksEpoch = tasksEpochRef.current;
+    const bootSettingsEpoch = settingsEpochRef.current;
     api.bootstrap().then((b) => {
-      setTasks(b.tasks);
-      setSettings({
-        corner: b.corner,
-        hotkey: b.hotkey,
-        capture_hotkey: b.capture_hotkey,
-        capture_ws_hotkey: b.capture_ws_hotkey,
-        jump_mode: b.jump_mode,
-        auto_collapse: b.auto_collapse,
-      });
-      setAero(b.aerospace);
+      if (tasksEpochRef.current === bootTasksEpoch) {
+        setTasks(b.tasks);
+      }
+      if (settingsEpochRef.current === bootSettingsEpoch) {
+        setSettings(b.settings);
+      }
+      setProviders(b.providers);
+      setHotkeyErrors(b.hotkey_errors);
+      if (b.app_info) setAppInfo(b.app_info);
     });
-    const un = listen("open-settings", () => {
+    const unSettings = listen("open-settings", () => {
       setCollapsed(false);
       setView("settings");
     });
-    // Native ⌘↑/⌘↓ corner snapping reports the new corner back to keep us in sync.
-    const unCorner = listen<string>("corner-changed", (e) => {
+    // Native ⌘↑/⌘↓ and ⌘←/⌘→ corner snapping report the new corner back to keep us in sync.
+    const unCorner = listen<Corner>("corner-changed", (e) => {
+      settingsEpochRef.current += 1;
       setSettings((s) => ({ ...s, corner: e.payload }));
     });
-    // Capture hotkeys: bind the current workspace to a fresh task, opened straight
-    // into rename mode. Payload `focusedOnly` picks the single focused workspace vs
-    // the full multi-monitor scene (mirrors ◎ vs ⌥-◎).
-    const unCapture = listen<boolean>("capture-workspace", async (e) => {
-      const focusedOnly = e.payload;
+    // External DB writes (CLI / future hooks) trigger a live refresh.
+    const unChanged = listen("tasks-changed", () => {
+      const tEpoch = ++tasksEpochRef.current;
+      const sEpoch = ++settingsEpochRef.current;
+      api
+        .listTasks()
+        .then((next) => {
+          if (tasksEpochRef.current === tEpoch) setTasks(next);
+        })
+        .catch(() => {});
+      api
+        .getSettings()
+        .then((next) => {
+          if (settingsEpochRef.current === sEpoch) setSettings(next);
+        })
+        .catch(() => {});
+    });
+    // Capture hotkeys: capture current context from the primary provider and
+    // open a fresh task straight into rename mode.
+    const unCapture = listen<CaptureScope>("capture-context", async (e) => {
+      const scope = e.payload;
       setCollapsed(false);
       setView("list");
       try {
-        let jumpType: JumpType | null;
-        let jumpValue: string | null;
-        let title: string;
-        if (focusedOnly) {
-          const ws = await api.aerospaceFocusedWorkspace();
-          jumpType = ws ? "workspace" : null;
-          jumpValue = ws || null;
-          title = ws || "New task";
-        } else {
-          const scene = await api.aerospaceVisibleScene();
-          const hasScene = scene.length > 0;
-          jumpType = hasScene ? "scene" : null;
-          jumpValue = hasScene ? JSON.stringify(scene) : null;
-          title = hasScene ? scene.join(" · ") : "New task";
-        }
-        const t = await api.createTask(title, null, jumpType, jumpValue);
+        const captured = await api.captureTarget(scope);
+        const t = await api.createTask(captured.suggested_title || "New task", null, captured.target);
+        tasksEpochRef.current += 1;
         setTasks((prev) => [t, ...prev]);
         setCaptureId(t.id);
       } catch (err) {
@@ -97,11 +117,19 @@ export default function App() {
       }
     });
     return () => {
-      un.then((f) => f());
+      unSettings.then((f) => f());
       unCorner.then((f) => f());
+      unChanged.then((f) => f());
       unCapture.then((f) => f());
     };
   }, []);
+
+  // ---- refresh provider health whenever Settings opens ----
+  useEffect(() => {
+    if (view === "settings") {
+      api.listProviders().then(setProviders).catch(() => {});
+    }
+  }, [view]);
 
   // ---- auto-collapse on blur ----
   useEffect(() => {
@@ -129,11 +157,21 @@ export default function App() {
   }, [collapsed, view, tasks, doneOpen]);
 
   // ---- local mutation helpers ----
-  const replace = (t: Task) => setTasks((prev) => prev.map((x) => (x.id === t.id ? t : x)));
-  const remove = (id: string) => setTasks((prev) => prev.filter((x) => x.id !== id));
+  const replace = (t: Task) => {
+    tasksEpochRef.current += 1;
+    setTasks((prev) => prev.map((x) => (x.id === t.id ? t : x)));
+  };
+  const remove = (id: string) => {
+    tasksEpochRef.current += 1;
+    setTasks((prev) => prev.filter((x) => x.id !== id));
+  };
 
-  const patchSettings = (patch: Partial<SettingsT>) =>
-    setSettings((s) => ({ ...s, ...patch }));
+  const updateSettings = useCallback(async (patch: SettingsPatch) => {
+    const res = await api.updateSettings(patch);
+    settingsEpochRef.current += 1;
+    setSettings(res.settings);
+    setHotkeyErrors(res.hotkey_errors);
+  }, []);
 
   // ---- ⌘+arrow snaps the panel between corners (when it's focused) ----
   useEffect(() => {
@@ -141,21 +179,18 @@ export default function App() {
       if (!e.metaKey || e.shiftKey || e.altKey || e.ctrlKey) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA") return;
-      const [v] = settings.corner.split("-");
-      let next = settings.corner;
-      if (e.key === "ArrowLeft") next = `${v}-left`;
-      else if (e.key === "ArrowRight") next = `${v}-right`;
-      // ⌘↑/⌘↓ are handled natively (WKWebView swallows them here) — see lib.rs.
-      else return;
-      e.preventDefault();
-      if (next !== settings.corner) {
-        api.setCorner(next);
-        patchSettings({ corner: next });
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        api.stepCorner("left");
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        api.stepCorner("right");
       }
+      // ⌘↑/⌘↓ are handled natively on macOS (WKWebView swallows them here).
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [settings.corner]);
+  }, []);
 
   // ---- groups ----
   const active = tasks.filter((t) => t.state === "active");
@@ -163,76 +198,79 @@ export default function App() {
 
   // ---- actions ----
   const addTask = useCallback(async () => {
-    const raw = draft.trim();
-    if (!raw) return;
-    const m = raw.match(/#(\S+)/);
-    const project = m ? m[1] : null;
-    const title = raw.replace(/#\S+/, "").trim() || raw;
-    let jumpType: JumpType | null = null;
-    let jumpValue: string | null = null;
+    const parsed = parseQuickAdd(draft);
+    if (!parsed) return;
+    let target: Target | null = null;
     if (bindNext) {
       try {
-        const scene = await api.aerospaceVisibleScene();
-        if (scene.length) {
-          jumpValue = JSON.stringify(scene);
-          jumpType = "scene";
-        }
+        const captured = await api.captureTarget("scene");
+        target = captured.target;
       } catch {
-        /* aerospace unavailable — add without a binding */
+        /* no capture provider available — add without a binding */
       }
     }
-    const t = await api.createTask(title, project, jumpType, jumpValue);
-    setTasks((prev) => [t, ...prev]);
-    setDraft("");
+    try {
+      const t = await api.createTask(parsed.title, parsed.project, target);
+      tasksEpochRef.current += 1;
+      setTasks((prev) => [t, ...prev]);
+      setDraft("");
+    } catch (e) {
+      console.error("create task failed:", e);
+    }
   }, [draft, bindNext]);
 
-  // Persist a new order for a group of tasks, reflecting it locally first.
+  // Persist a new order for a group of tasks, reflecting it locally first and
+  // rolling back if the DB write rejects.
   const applyOrder = (reordered: Task[]) => {
-    const order = new Map(reordered.map((t, i) => [t.id, i]));
-    setTasks((prev) =>
-      [...prev].sort((x, y) => {
-        const ix = order.get(x.id);
-        const iy = order.get(y.id);
-        if (ix !== undefined && iy !== undefined) return ix - iy;
-        return 0;
-      }),
-    );
-    api.reorder(reordered.map((t) => t.id)).catch(() => {});
+    const prevTasks = tasks;
+    tasksEpochRef.current += 1;
+    setTasks(reorderGroup(prevTasks, reordered));
+    api.reorder(reordered.map((t) => t.id)).catch((err) => {
+      console.error("reorder failed:", err);
+      setTasks(prevTasks);
+    });
   };
 
   // Defer: drop the task to the bottom of the active queue so what you can act
-  // on rises to the top. "Waiting" is just position now, not a state.
-  const defer = (t: Task) => applyOrder([...active.filter((x) => x.id !== t.id), t]);
+  // on rises to the top.
+  const defer = (t: Task) => {
+    const prevTasks = tasks;
+    const result = deferTaskInGroup(prevTasks, t.id);
+    if (!result) return;
+    tasksEpochRef.current += 1;
+    setTasks(result.nextTasks);
+    api.reorder(result.reorderedIds).catch((err) => {
+      console.error("defer reorder failed:", err);
+      setTasks(prevTasks);
+    });
+  };
 
-  const complete = (t: Task) => api.setState(t.id, "done").then(replace);
-  const reopen = (t: Task) => api.setState(t.id, "active").then(replace);
-  const del = (t: Task) => api.deleteTask(t.id).then(() => remove(t.id));
+  const complete = (t: Task) =>
+    api.setState(t.id, "done").then(replace).catch((e) => console.error("complete failed:", e));
+  const reopen = (t: Task) =>
+    api.setState(t.id, "active").then(replace).catch((e) => console.error("reopen failed:", e));
+  const del = (t: Task) =>
+    api.deleteTask(t.id).then(() => remove(t.id)).catch((e) => console.error("delete failed:", e));
   const rename = (t: Task, title: string) =>
-    api.updateTitle(t.id, title, t.project).then(replace);
+    api
+      .updateTitle(t.id, title, t.project)
+      .then(replace)
+      .catch((e) => console.error("rename failed:", e));
   const jump = (t: Task) => {
-    if (t.jump_type && t.jump_value)
-      api.jump(t.jump_type, t.jump_value).catch((e) => console.error("jump failed:", e));
+    if (t.target) {
+      api.jumpTask(t.id).catch((e) => console.error("jump failed:", e));
+    }
   };
   const bind = async (t: Task, focusedOnly = false) => {
     try {
-      if (focusedOnly) {
-        // Just the focused monitor's workspace — stored as a plain workspace jump.
-        const ws = await api.aerospaceFocusedWorkspace();
-        const updated = await api.setJump(t.id, "workspace", ws);
-        replace(updated);
-      } else {
-        // The whole arrangement across every monitor.
-        const scene = await api.aerospaceVisibleScene();
-        if (!scene.length) return;
-        const updated = await api.setJump(t.id, "scene", JSON.stringify(scene));
-        replace(updated);
-      }
+      const scope: CaptureScope = focusedOnly ? "focused" : "scene";
+      const captured = await api.captureTarget(scope);
+      const updated = await api.setTarget(t.id, captured.target);
+      replace(updated);
     } catch (e) {
       console.error("bind failed:", e);
     }
   };
-
-  const refreshAero = () => api.aerospaceStatus().then(setAero);
 
   // ---- drag reorder (within a group) ----
   const sensors = useSensors(
@@ -280,9 +318,11 @@ export default function App() {
       {!collapsed && view === "settings" && (
         <Settings
           settings={settings}
-          aero={aero}
-          onPatch={patchSettings}
-          onAeroRefresh={refreshAero}
+          hotkeyErrors={hotkeyErrors}
+          providers={providers}
+          appInfo={appInfo}
+          onUpdateSettings={updateSettings}
+          onProvidersChange={setProviders}
           onClose={() => setView("list")}
         />
       )}
@@ -345,6 +385,7 @@ export default function App() {
         key={t.id}
         task={t}
         autoEdit={t.id === captureId}
+        onEditDone={() => setCaptureId((cur) => (cur === t.id ? null : cur))}
         onJump={jump}
         onDefer={defer}
         onComplete={complete}

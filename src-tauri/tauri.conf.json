@@ -25,9 +25,8 @@
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "shadow": false,
-        "visible": true,
+        "visible": false,
         "acceptFirstMouse": true,
-        "titleBarStyle": "Transparent",
         "windowEffects": {
           "effects": ["hudWindow"],
           "state": "active"
@@ -35,7 +34,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' asset: https://asset.localhost data:; font-src 'self' data:"
     }
   },
   "bundle": {
